@@ -15,6 +15,7 @@ import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
 import ai.antigem.data.agent.opencode.obj
 import ai.antigem.data.agent.opencode.str
+import ai.antigem.data.memory.MemoryPageTooLarge
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
@@ -279,14 +280,14 @@ class CodexChatBackend(
     /** Whether the chat [id] has older turns than the ones loaded (read by the prompt list when it opens). */
     override fun hasOlderHistory(id: String): Boolean = id in olderNotLoaded
 
-    /** About how many chars of a chat's newest turns are loaded (absent: [PAGE_CHARS]); [loadOlder] raises it. */
-    private val charsWanted = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Target bytes for a chat's newest turns (absent: [PAGE_BYTES]); [loadOlder] raises it. */
+    private val bytesWanted = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /**
-     * About how many chars the last full load of a chat brought: [loadOlder] wants more than that. A target grown by a
+     * Bytes received by the last full load: [loadOlder] wants more than that. A target grown by a
      * fixed step from the start never got past a newest turn bigger than it (the first request alone passed the target
      * every time, so no older page was ever asked for).
      */
-    private val charsLoaded = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val bytesLoaded = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var loadingOlder = false
 
     override fun trimToNewest() {
@@ -296,8 +297,8 @@ class CodexChatBackend(
         backendScope.launch(worker) {
             try {
                 if (attachedId != id || transcript.isTurnActive) return@launch
-                charsWanted.remove(id)
-                charsLoaded.remove(id)
+                bytesWanted.remove(id)
+                bytesLoaded.remove(id)
                 reload(id)
             } finally {
                 loadingOlder = false
@@ -344,7 +345,7 @@ class CodexChatBackend(
         backendScope.launch(worker) {
             try {
                 if (attachedId != id) return@launch
-                charsWanted[id] = maxOf((charsWanted[id] ?: PAGE_CHARS) + PAGE_CHARS, (charsLoaded[id] ?: 0) + PAGE_CHARS)
+                bytesWanted[id] = maxOf(bytesWanted[id] ?: PAGE_BYTES, bytesLoaded[id] ?: 0) + PAGE_BYTES
                 reload(id)
             } finally {
                 loadingOlder = false
@@ -902,8 +903,8 @@ class CodexChatBackend(
         _planMode.value = false
         wantedId = id
         // opened again: its newest turns only, as on a first open
-        charsWanted.remove(id)
-        charsLoaded.remove(id)
+        bytesWanted.remove(id)
+        bytesLoaded.remove(id)
         _conversationError.value = null
         _isLoadingConversation.value = true
         _isStreaming.value = conv.isRunning
@@ -955,9 +956,8 @@ class CodexChatBackend(
     /**
      * Loads the chat's turns (without loading the thread in Codex: reading needs no subscription). On [worker].
      *
-     * [latestOnly] (a reply just ended, the app came back, the event stream reconnected): only the newest page of turns
-     * is read and merged into what the chat already shows, instead of every turn again. When that page doesn't reach
-     * back to a turn already shown (more changed than one page), the rest is read as in a full load.
+     * [latestOnly] (a reply just ended, the app came back, the event stream reconnected): read back to a known turn
+     * and merge the fetched pages. If the loaded window never reaches a known turn, use it as a fresh snapshot.
      */
     private suspend fun reload(id: String, restoreChoices: Boolean = false, latestOnly: Boolean = false): Boolean {
         val reloadStartedAt = System.nanoTime()
@@ -969,35 +969,48 @@ class CodexChatBackend(
         var cursor: String? = null
         var pages = 0
         var merge = false
-        // a long chat opens on its newest whole turns, about PAGE_CHARS of them (at least one); the screen asks for older
-        // ones (loadOlder) as it is scrolled up. Turns are asked a few at first, then twice as many each time.
-        val wanted = charsWanted[id] ?: PAGE_CHARS
+        // Open on the newest whole turns and grow the page size while the responses fit.
+        val wanted = bytesWanted[id] ?: PAGE_BYTES
         var size = 0
         var step = FIRST_TURNS
-        do {
-            // (not after a reply: the card of the turn just shown stays whole)
-            val (pageJson, chars) = client.rpcSized("thread/turns/list", buildJsonObject {
+        var maxStep = TURN_PAGE
+        var previews = toolPreviews && !latestOnly
+        while (true) {
+            val result = client.rpcSized("thread/turns/list", buildJsonObject {
                 put("threadId", id); put("limit", step); put("itemsView", "full"); put("sortDirection", "desc")
                 cursor?.let { put("cursor", it) }
-            }, preview = toolPreviews && !latestOnly).getOrElse { e ->
-                if (attachedId == id && wantedId == id) _conversationError.value = L.agent.codexChatBackend.couldNotLoadThisChatMessage(e.message)
+            }, preview = previews, bounded = true)
+            if (attachedId != id || wantedId != id) return false
+            if (result.exceptionOrNull() is MemoryPageTooLarge) {
+                if (toolPreviews && !previews) {
+                    previews = true
+                    continue
+                }
+                if (step > 1) {
+                    step /= 2
+                    maxStep = step
+                    continue
+                }
+            }
+            val (pageJson, bytes) = result.getOrElse { e ->
+                _conversationError.value = L.agent.codexChatBackend.couldNotLoadThisChatMessage(e.message)
                 return false
             }
             val page = pageJson.obj()
-            size += chars
-            step = (step * 2).coerceAtMost(TURN_PAGE)
+            size += bytes
             val pageTurns = page.a("data").orEmpty().mapNotNull { it.obj() }
             turns.addAll(pageTurns)
             cursor = page.str("nextCursor")
-            // the newest page reaches back to what is shown: nothing older changed
-            if (latestOnly && pages == 0 && cursor != null && attachedId == id && transcript.reachesKnown(pageTurns)) {
+            pages++
+            if (latestOnly && cursor != null && transcript.reachesKnown(pageTurns)) {
                 merge = true
                 break
             }
-            pages++
-        } while (cursor != null && size < wanted)
+            if (cursor == null || size >= wanted) break
+            step = (step * 2).coerceAtMost(maxStep)
+        }
         if (attachedId != id || wantedId != id) return false
-        if (!merge) charsLoaded[id] = size
+        if (!merge) bytesLoaded[id] = size
         val active = read.o("status").str("type") == "active"
         // a turn started while this was loading: the snapshot is older than what is on screen, its end reloads again
         if (!active && transcript.isTurnActive && turnStartedAt > reloadStartedAt) return false
@@ -1475,8 +1488,8 @@ class CodexChatBackend(
                 put("itemsView", "summary")
                 put("sortDirection", "desc")
                 cursor?.let { put("cursor", it) }
-            }, preview = true, memory = true)
-            if (page.exceptionOrNull() is ai.antigem.data.memory.MemoryPageTooLarge && limit > 1) {
+            }, preview = true, bounded = true)
+            if (page.exceptionOrNull() is MemoryPageTooLarge && limit > 1) {
                 limit /= 2
                 continue
             }
@@ -2332,8 +2345,8 @@ class CodexChatBackend(
     private fun workspacePath(conv: Conversation): String? = conv.workspaceUri.removePrefix("file://").takeIf { it.startsWith("/") }
 
     companion object {
-        /** About how many chars of whole turns a chat opens with, and how many more each [loadOlder] adds. */
-        private const val PAGE_CHARS = 400_000
+        /** Target bytes for the first window and each [loadOlder] increment. */
+        private const val PAGE_BYTES = 400_000
         /** Turns asked in the first `thread/turns/list` call of a load (then twice as many each call, up to [TURN_PAGE]). */
         private const val FIRST_TURNS = 3
         private const val TURN_PAGE = 30

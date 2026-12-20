@@ -1430,9 +1430,7 @@ class AgyChatBackend(
             chatModels[id]?.let { _selectedModelId.value = it }
             knownDaemonCascadeIds.add(id)
 
-            // Connect persistent stream for real-time live streaming.
-            // StreamAgentStateUpdates delivers the complete history in Chunk 0!
-            startPersistentStream(id)
+            startPersistentStream(id, openingSavedChat = true)
         }
     }
 
@@ -1490,7 +1488,7 @@ class AgyChatBackend(
         return id to planModelNumber()
     }
 
-    fun startPersistentStream(conversationId: String) {
+    fun startPersistentStream(conversationId: String, openingSavedChat: Boolean = false) {
         Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel.startPersistentStream] convId=$conversationId, current activeId=$activeStreamConversationId, jobActive=${persistentStreamJob?.isActive}")
         if (conversationId.isBlank()) return
 
@@ -1548,7 +1546,8 @@ class AgyChatBackend(
             }
             val stepCount = knownCount()
             val tail = ai.antigem.ui.chat.ChatPerf.probe("agy_tail")?.toIntOrNull() ?: (stepsWanted[conversationId] ?: OPEN_STEPS)
-            var stepsPage = if (stepCount == 0 && !isPromptInFlight && _conversations.value.any { it.id == conversationId }) {
+            var stepsPage = if (stepCount == 0 && !isPromptInFlight &&
+                (openingSavedChat || _conversations.value.any { it.id == conversationId })) {
                 exa.language_server_pb.Slice(0, tail + PAGE_END_SLACK)
             } else if (stepCount > tail + MIN_OLDER_STEPS) {
                 exa.language_server_pb.Slice(start_index = stepCount - tail, end_index_exclusive = stepCount + PAGE_END_SLACK)
@@ -1584,7 +1583,8 @@ class AgyChatBackend(
                                     val update = resp.update
                                     val historyChunk = isFirstChunk
                                     isFirstChunk = false
-                                    if (historyChunk && stepsPage != null) {
+                                    val requestedSteps = stepsPage
+                                    if (historyChunk && requestedSteps != null) {
                                         val su = update?.main_trajectory_update?.steps_update
                                         val total = su?.total_length ?: 0
                                         val meta = update?.main_trajectory_update?.executor_metadatas_update
@@ -1596,8 +1596,9 @@ class AgyChatBackend(
                                             (meta?.indices?.lastOrNull() ?: -1) < n - 1
                                         if (missingSteps || missingExecutor) {
                                             when {
-                                                missingSteps && executorPage != null -> executorPage = null
-                                                missingExecutor -> executorPage = if (n > 64 && executorPage?.start_index == 0)
+                                                missingSteps && executorPage != null &&
+                                                    (correctedSteps || total <= requestedSteps.end_index_exclusive) -> executorPage = null
+                                                !missingSteps && missingExecutor -> executorPage = if (n > 64 && executorPage?.start_index == 0)
                                                     exa.language_server_pb.Slice(n - 16, n) else null
                                                 !correctedSteps && total > 0 -> {
                                                     correctedSteps = true

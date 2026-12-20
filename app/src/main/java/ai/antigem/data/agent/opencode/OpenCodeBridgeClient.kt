@@ -1,6 +1,7 @@
 package ai.antigem.data.agent.opencode
 
 import ai.antigem.data.memory.memoryPage
+import ai.antigem.data.memory.readChatPage
 import ai.antigem.ui.chat.ChatPerf
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyBridgeService
@@ -122,19 +123,21 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         call.execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
-            if (resp.code == 404 && !isJson) throw OpenCodeUnavailableException("This server has no OpenCode support yet. Update and restart the server.", outdated = true)
-            if (resp.code == 503 && text.contains("\"disabled\":true")) {
-                throw OpenCodeUnavailableException("The server was started with OpenCode turned off. Restart it to use OpenCode.", disabled = true)
-            }
-            if (!resp.isSuccessful) {
-                val msg = runCatching { OpenCodeJson.parseToJsonElement(text).obj() }.getOrNull()
-                    ?.let { it.str("error") ?: it.str("message") }
-                    ?: text.trim().take(200)
-                error(msg.ifBlank { "HTTP ${resp.code}" })
-            }
+            if (!resp.isSuccessful) failRequest(resp.code, text)
             text
         }
+    }
+
+    private fun failRequest(code: Int, text: String): Nothing {
+        val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+        if (code == 404 && !isJson) throw OpenCodeUnavailableException("This server has no OpenCode support yet. Update and restart the server.", outdated = true)
+        if (code == 503 && text.contains("\"disabled\":true")) {
+            throw OpenCodeUnavailableException("The server was started with OpenCode turned off. Restart it to use OpenCode.", disabled = true)
+        }
+        val msg = runCatching { OpenCodeJson.parseToJsonElement(text).obj() }.getOrNull()
+            ?.let { it.str("error") ?: it.str("message") }
+            ?: text.trim().take(200)
+        error(msg.ifBlank { "HTTP $code" })
     }
 
     // ---- OpenCode API (relayed)
@@ -160,10 +163,17 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     internal suspend fun memoryMessages(path: String, onRead: (Long) -> Unit): JsonObject =
         client.memoryPage(Request.Builder().url(url("/x$path")).get().build(), OpenCodeJson, onRead)
 
-    /** [get], with the size of the answer in chars (a chat's messages are read in pages up to a size). */
-    suspend fun getSized(path: String): Result<Pair<JsonElement, Int>> = runCatching {
-        val text = execute(Request.Builder().url(url("/x$path")).get().build())
-        (if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)) to text.length
+    /** Decode one bounded message page and report its decompressed size. */
+    internal suspend fun messagePage(path: String): Result<Pair<JsonObject, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(url("/x$path")).get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) failRequest(response.code, response.peekBody(4096).string())
+                var bytes = 0
+                val page = checkNotNull(response.body).readChatPage<JsonObject>(OpenCodeJson) { bytes = it.toInt() }
+                page to bytes
+            }
+        }
     }
     suspend fun post(path: String, body: JsonElement? = null) = api("POST", path, body)
 

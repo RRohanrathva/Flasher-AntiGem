@@ -6,11 +6,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 
-internal class MemoryPageTooLarge : IOException("Memory page exceeds the transfer budget")
+internal class MemoryPageTooLarge : IOException("Chat history page exceeds the transfer limit")
+
+internal const val MAX_CHAT_PAGE_BYTES = 12L * 1024 * 1024
 
 /** A turn count cannot bound a single tool result. Enforce the byte
  * ceiling on the decompressed stream, including chunked responses. */
@@ -43,10 +46,13 @@ internal suspend inline fun <reified T> OkHttpClient.memoryPage(
     withContext(Dispatchers.IO) {
         newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Memory page HTTP ${response.code}" }
-            val body = checkNotNull(response.body)
-            val limit = 12L shl 20
-            if (body.contentLength() > limit) throw MemoryPageTooLarge()
-            val input = MemoryPageInput(body.byteStream(), limit)
-            input.buffered(64 * 1024).use { json.decodeFromStream<T>(it) }.also { onRead(input.consumed) }
+            checkNotNull(response.body).readChatPage<T>(json) { onRead(it) }
         }
     }
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+internal inline fun <reified T> ResponseBody.readChatPage(json: Json, onRead: (Long) -> Unit): T {
+    if (contentLength() > MAX_CHAT_PAGE_BYTES) throw MemoryPageTooLarge()
+    val input = MemoryPageInput(byteStream(), MAX_CHAT_PAGE_BYTES)
+    return input.buffered(64 * 1024).use { json.decodeFromStream<T>(it) }.also { onRead(input.consumed) }
+}

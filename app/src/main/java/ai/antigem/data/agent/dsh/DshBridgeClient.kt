@@ -1,6 +1,7 @@
 package ai.antigem.data.agent.dsh
 
 import ai.antigem.data.memory.memoryPage
+import ai.antigem.data.memory.readChatPage
 import ai.antigem.ui.chat.ChatPerf
 import ai.antigem.data.agent.opencode.bool
 import ai.antigem.data.agent.opencode.long
@@ -405,20 +406,21 @@ class DshBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.in
     /** A cold dsh start can take a while on a phone (11–16 s, the bridge waits up to a few minutes). */
     private val client by lazy { bridge.client.newBuilder().readTimeout(300, TimeUnit.SECONDS).build() }
 
-    private suspend fun execute(request: Request, olderPage: Boolean = false): String = withContext(Dispatchers.IO) {
-        // Older pages read an existing log. Use the ordinary local/remote bridge
-        // timeout rather than waiting for the SDK's cold-start timeout on failure.
-        val http = if (olderPage) bridge.client else client
-        http.newCall(request).execute().use { resp ->
+    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
-            if (resp.code == 404 && !isJson) throw DshUnavailableException("This server has no DeepSeek Harness support yet. Update and restart the server.", outdated = true)
-            if (resp.code == 503 && text.contains("\"disabled\":true")) {
-                throw DshUnavailableException("The server was started with DeepSeek Harness turned off. Restart it to use it.", disabled = true)
-            }
-            if (!resp.isSuccessful && !isJson) error(text.trim().take(200).ifBlank { "HTTP ${resp.code}" })
+            if (!resp.isSuccessful) checkHttpError(resp.code, text)
             text
         }
+    }
+
+    private fun checkHttpError(code: Int, text: String) {
+        val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+        if (code == 404 && !isJson) throw DshUnavailableException("This server has no DeepSeek Harness support yet. Update and restart the server.", outdated = true)
+        if (code == 503 && text.contains("\"disabled\":true")) {
+            throw DshUnavailableException("The server was started with DeepSeek Harness turned off. Restart it to use it.", disabled = true)
+        }
+        if (!isJson) error(text.trim().take(200).ifBlank { "HTTP $code" })
     }
 
     private fun get(path: String) = Request.Builder().url(url(path)).get().build()
@@ -618,7 +620,7 @@ class DshBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.in
 
     /**
      * The last [tail] turns ([beforeSeq]: older than that; [maxBytes] > 0: fewer when they are bigger than that, the
-     * newest always), events after [afterSeq], or (both 0/-1) the whole chat. A bridge without `max_bytes` ignores it.
+     * newest always), events after [afterSeq] (up to [maxBytes], if set), or the whole chat.
      */
     suspend fun transcript(sessionId: String, tail: Int = 0, beforeSeq: Long = -1, afterSeq: Long = -1, maxBytes: Int = 0, previews: Boolean = false, memory: Boolean = false): Result<DshTranscriptPage> = runCatching {
         val q = StringBuilder("/transcript?session=").append(enc(sessionId))
@@ -626,22 +628,32 @@ class DshBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.in
         if (afterSeq >= 0) q.append("&after_seq=").append(afterSeq)
         else if (tail > 0) {
             q.append("&tail=").append(tail)
-            if (maxBytes > 0) q.append("&max_bytes=").append(maxBytes)
-            // big tool results cut (read whole with event() when a card is opened)
-            if (previews) q.append("&preview=1")
             if (beforeSeq >= 0) q.append("&before_seq=").append(beforeSeq)
         }
+        if (maxBytes > 0) q.append("&max_bytes=").append(maxBytes)
+        if (previews) q.append("&preview=1")
+        val request = get(q.toString())
         val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
         if (memory) {
-            val page = client.memoryPage<TranscriptResponse>(get(q.toString()), DshJson)
+            val page = client.memoryPage<TranscriptResponse>(request, DshJson)
             check(page.success) { page.error ?: "Could not read the chat" }
             return@runCatching checkNotNull(page.transcript)
         }
-        val text = execute(get(q.toString()), olderPage = beforeSeq >= 0 && tail > 0 && afterSeq < 0)
-        val perfFetched = if (ChatPerf.on) System.nanoTime() else 0L
-        val r = withContext(Dispatchers.Default) { DshJson.decodeFromString<TranscriptResponse>(text) }
-        if (ChatPerf.on) ChatPerf.net("dsh transcript tail=$tail before=$beforeSeq after=$afterSeq", text.length.toLong(),
-            (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
+        val r = if (tail > 0 || afterSeq >= 0) withContext(Dispatchers.IO) {
+            // Older pages read an existing log with the ordinary bridge timeout.
+            val http = if (beforeSeq >= 0 && afterSeq < 0) bridge.client else client
+            http.newCall(request).execute().use { response ->
+                val headersAt = if (ChatPerf.on) System.nanoTime() else 0L
+                if (!response.isSuccessful) checkHttpError(response.code, response.peekBody(4096).string())
+                checkNotNull(response.body).readChatPage<TranscriptResponse>(DshJson) { bytes ->
+                    if (ChatPerf.on) ChatPerf.net("dsh transcript tail=$tail before=$beforeSeq after=$afterSeq", bytes,
+                        (headersAt - perfStart) / 1_000_000, (System.nanoTime() - headersAt) / 1_000_000)
+                }
+            }
+        } else {
+            val text = execute(request)
+            withContext(Dispatchers.Default) { DshJson.decodeFromString<TranscriptResponse>(text) }
+        }
         if (!r.success) error(r.error ?: "Could not read the chat")
         r.transcript ?: DshTranscriptPage(session = sessionId)
     }

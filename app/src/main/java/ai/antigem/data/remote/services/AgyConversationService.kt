@@ -1,6 +1,8 @@
 package ai.antigem.data.remote.services
 
 import android.util.Log
+import ai.antigem.data.memory.MAX_CHAT_PAGE_BYTES
+import ai.antigem.data.memory.MemoryPageInput
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyHubClient.SummariesUpdate
 
@@ -10,6 +12,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -309,7 +313,9 @@ class AgyConversationService {
                                 }
                             }
                             "x-protobuf" -> {
-                                val steps = exa.language_server_pb.GetCascadeTrajectoryStepsResponse.ADAPTER.decode(body.source()).steps
+                                val steps = MemoryPageInput(body.byteStream(), MAX_CHAT_PAGE_BYTES).source().buffer().use { source ->
+                                    exa.language_server_pb.GetCascadeTrajectoryStepsResponse.ADAPTER.decode(source).steps
+                                }
                                 val start = if (tail) (steps.size - 60).coerceAtLeast(0) else 0
                                 for (i in start until steps.size) consume(offset + i, steps[i])
                                 return@withContext

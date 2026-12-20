@@ -510,7 +510,7 @@ func (m *Manager) handleTranscript(w http.ResponseWriter, r *http.Request) {
 	maxBytes, ok4 := num("max_bytes", 0)
 	id := q.Get("session")
 	if !ok1 || !ok2 || !ok3 || !ok4 || !sessionIDRe.MatchString(id) {
-		badRequest(w, "expected ?session=ID[&tail=N[&max_bytes=B][&before_seq=S]|&after_seq=S]")
+		badRequest(w, "expected ?session=ID[&tail=N[&before_seq=S]|&after_seq=S][&max_bytes=B]")
 		return
 	}
 	t, err := m.readTranscript(r.Context(), id, int(tail), int(maxBytes), before, after, q.Get("memory") == "1")

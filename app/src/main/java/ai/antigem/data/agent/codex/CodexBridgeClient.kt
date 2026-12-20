@@ -1,6 +1,6 @@
 package ai.antigem.data.agent.codex
 
-import ai.antigem.data.memory.memoryPage
+import ai.antigem.data.memory.readChatPage
 import ai.antigem.data.agent.opencode.bool
 import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
@@ -114,15 +114,19 @@ class CodexBridgeClient(
     private suspend fun execute(request: Request): String = withContext(ioDispatcher) {
         client.newCall(request).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
-            if (resp.code == 401 || resp.code == 403) error("Unauthorized (HTTP ${resp.code})")
-            if (resp.code == 404 && !isJson) throw CodexUnavailableException("This server has no Codex support yet. Update and restart the server.", outdated = true)
-            if (resp.code == 503 && text.contains("\"disabled\":true")) {
-                throw CodexUnavailableException("The server was started with Codex turned off. Restart it to use Codex.", disabled = true)
-            }
-            if (!resp.isSuccessful && !isJson) error(text.trim().take(200).ifBlank { "HTTP ${resp.code}" })
+            if (!resp.isSuccessful) checkHttpError(resp.code, text)
             text
         }
+    }
+
+    private fun checkHttpError(code: Int, text: String) {
+        val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+        if (code == 401 || code == 403) error("Unauthorized (HTTP $code)")
+        if (code == 404 && !isJson) throw CodexUnavailableException("This server has no Codex support yet. Update and restart the server.", outdated = true)
+        if (code == 503 && text.contains("\"disabled\":true")) {
+            throw CodexUnavailableException("The server was started with Codex turned off. Restart it to use Codex.", disabled = true)
+        }
+        if (!isJson) error(text.trim().take(200).ifBlank { "HTTP $code" })
     }
 
     private fun post(path: String, body: JsonElement) =
@@ -134,8 +138,8 @@ class CodexBridgeClient(
     suspend fun rpc(method: String, params: JsonElement? = null, timeoutMs: Long? = null): Result<JsonElement> =
         rpcSized(method, params, timeoutMs).map { it.first }
 
-    /** [rpc], with the size of the answer in chars (a chat's history is read in pages up to a size). */
-    suspend fun rpcSized(method: String, params: JsonElement? = null, timeoutMs: Long? = null, preview: Boolean = false, memory: Boolean = false): Result<Pair<JsonElement, Int>> = runCatching {
+    /** [rpc] with a response size. For bounded history pages the size is in decompressed bytes. */
+    suspend fun rpcSized(method: String, params: JsonElement? = null, timeoutMs: Long? = null, preview: Boolean = false, bounded: Boolean = false): Result<Pair<JsonElement, Int>> = runCatching {
         val body = buildJsonObject {
             put("method", method)
             put("params", params ?: JsonObject(emptyMap()))
@@ -144,11 +148,20 @@ class CodexBridgeClient(
         val perfStart = if (transport.perfEnabled) System.nanoTime() else 0L
         // preview: big tool outputs of a history page come cut (read whole when a card is opened)
         val request = post(if (preview) "/rpc?preview=1" else "/rpc", body)
-        val text = if (memory) "" else execute(request)
-        val perfFetched = if (transport.perfEnabled) System.nanoTime() else 0L
-        var size = text.length
-        val o = if (memory) client.memoryPage<JsonObject>(request, CodexJson) { size = it.toInt() }
-            else CodexJson.parseToJsonElement(text).obj() ?: error("bad answer from the server")
+        var perfFetched = 0L
+        var size = 0
+        val o = if (bounded) withContext(ioDispatcher) {
+            client.newCall(request).execute().use { response ->
+                if (transport.perfEnabled) perfFetched = System.nanoTime()
+                if (!response.isSuccessful) checkHttpError(response.code, response.peekBody(4096).string())
+                checkNotNull(response.body).readChatPage<JsonObject>(CodexJson) { size = it.toInt() }
+            }
+        } else {
+            val text = execute(request)
+            if (transport.perfEnabled) perfFetched = System.nanoTime()
+            size = text.length
+            CodexJson.parseToJsonElement(text).obj() ?: error("bad answer from the server")
+        }
         if (transport.perfEnabled) transport.perfNet("codex $method", size.toLong(), (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
         if (o.bool("success") != true) {
             throw CodexRpcException(

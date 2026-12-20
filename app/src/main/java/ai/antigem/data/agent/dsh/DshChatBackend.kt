@@ -14,6 +14,7 @@ import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
 import ai.antigem.data.agent.opencode.obj
 import ai.antigem.data.agent.opencode.str
+import ai.antigem.data.memory.MemoryPageTooLarge
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
@@ -874,11 +875,28 @@ class DshChatBackend(
     private suspend fun catchUp(id: String) {
         if (wantedId != id || loadingHistory) return
         val current = transcript
-        val after = current.lastSeq
+        var after = current.lastSeq
         if (after < 0) { load(id); return }
-        val page = client.transcript(id, afterSeq = after).getOrNull() ?: return
-        if (attachedId != id || transcript !== current || wantedId != id) return
-        current.catchUp(page, active = id in running)
+        var previews = false
+        while (true) {
+            val result = client.transcript(id, afterSeq = after, maxBytes = PAGE_BYTES, previews = previews)
+            if (attachedId != id || transcript !== current || wantedId != id) return
+            val page = result.getOrNull()
+            if (page == null) {
+                val error = result.exceptionOrNull()
+                if (error is MemoryPageTooLarge) {
+                    if (toolPreviews && !previews) {
+                        previews = true
+                        continue
+                    }
+                    _conversationError.value = L.agent.dshChatBackend.couldNotLoadThisChatMessage(error.message)
+                }
+                break
+            }
+            current.catchUp(page, active = id in running)
+            if (!page.has_more || page.last_seq <= after) break
+            after = page.last_seq
+        }
         refreshFacts()
         emitNow()
     }

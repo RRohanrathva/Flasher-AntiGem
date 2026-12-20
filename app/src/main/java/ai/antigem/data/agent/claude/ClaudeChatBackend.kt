@@ -603,8 +603,7 @@ class ClaudeChatBackend(
                     // a process is running for the chat (also after its turn ended, e.g. VS Code keeps it): read it
                     // again the way it opens, the bigger page and then the process's part replayed from the bridge
                     // (a plain reread would drop that part); what is on screen stays until the replay is done
-                    historyBytes[id] = bytes
-                    loadAndAttach(id, quiet = true)
+                    loadAndAttach(id, quiet = true, bytes = bytes)
                     return@launch
                 }
                 val h = client.history(id, tailBytes = bytes, previews = toolPreviews).getOrNull() ?: return@launch
@@ -1522,11 +1521,11 @@ class ClaudeChatBackend(
     }
 
     /** [quiet]: the chat is already on screen (an older page of it): no loading state, it would show the chat's kept tail. */
-    private suspend fun loadAndAttach(id: String, quiet: Boolean = false) {
+    private suspend fun loadAndAttach(id: String, quiet: Boolean = false, bytes: Long = historyBytes[id] ?: PAGE_BYTES) {
         if (!quiet) _isLoadingConversation.value = true
         ai.antigem.ui.chat.ChatPerf.mark("request", "history", id)
         // a long chat opens on its newest turns (older ones: loadOlder)
-        val res = client.history(id, tailBytes = historyBytes[id] ?: PAGE_BYTES, previews = toolPreviews)
+        val res = client.history(id, tailBytes = bytes, previews = toolPreviews)
         if (attachedId != id) return
         if (ClaudeTranscript.isSubagentId(id)) {
             res.onSuccess { h -> showSubagent(id, h) }
@@ -1534,6 +1533,7 @@ class ClaudeChatBackend(
             return
         }
         res.onSuccess { h ->
+            historyBytes[id] = bytes
             transcript.reset(id)
             h.entries.forEach { transcript.applyHistory(it) }
             transcript.finishHistory()
@@ -1582,23 +1582,32 @@ class ClaudeChatBackend(
 
     /**
      * A subagent's transcript, read-only: no process and no live connection (Claude cannot resume a subagent). While it
-     * is running its transcript is read again every few seconds.
+     * is running the displayed page is refreshed every few seconds.
      */
     private fun showSubagent(id: String, h: ClaudeHistoryResponse) {
+        applySubagentHistory(id, h)
+        if (_conversations.value.find { it.id == id }?.isRunning != true) return
+        backendScope.launch(worker) {
+            while (attachedId == id && _conversations.value.find { it.id == id }?.isRunning == true) {
+                delay(4_000)
+                if (attachedId != id) return@launch
+                refreshSessions()
+                val bytes = historyBytes[id] ?: PAGE_BYTES
+                val fresh = client.history(id, tailBytes = bytes, previews = toolPreviews).getOrNull() ?: return@launch
+                if (attachedId == id && bytes == (historyBytes[id] ?: PAGE_BYTES)) applySubagentHistory(id, fresh)
+            }
+        }
+    }
+
+    private fun applySubagentHistory(id: String, h: ClaudeHistoryResponse) {
         transcript.reset(id)
         h.entries.forEach { transcript.applyHistory(it) }
         transcript.finishHistory()
+        if (h.has_more) olderNotLoaded.add(id) else olderNotLoaded.remove(id)
+        notePage(id, h)
         processLive = false
         emitNow()
         _isLoadingConversation.value = false
-        if (_conversations.value.find { it.id == id }?.isRunning != true) return
-        backendScope.launch(worker) {
-            delay(4_000)
-            if (attachedId != id) return@launch
-            refreshSessions()
-            val fresh = client.history(id).getOrNull() ?: return@launch
-            if (attachedId == id) showSubagent(id, fresh)
-        }
     }
 
     private fun finishReplay() {
