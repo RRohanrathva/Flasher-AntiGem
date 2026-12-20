@@ -221,7 +221,7 @@ object ImageDownloadHelper {
             }
         }
 
-        val clean = source.removePrefix("file://")
+        val clean = HubMediaResolver.normalizeKey(source)
         val localFile = File(clean)
         if (localFile.exists() && localFile.canRead() && localFile.length() > 0) {
             return try {
@@ -260,7 +260,7 @@ object ImageDownloadHelper {
         }
         // fetched into the app cache (images are cached as files, not kept in memory)
         if (resolved.startsWith("file://")) {
-            val f = File(resolved.removePrefix("file://"))
+            val f = File(HubMediaResolver.normalizeKey(resolved))
             if (f.isFile && f.canRead()) {
                 return try {
                     f.readBytes()

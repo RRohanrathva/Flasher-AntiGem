@@ -653,9 +653,14 @@ private val TABLE_SEP_CELL_REGEX = Regex("^:?-+:?$")
 // Line patterns of [parseMarkdownBlocks], compiled once (it used to build each of them again for every line it read).
 private val THOUGHT_DURATION_REGEX = Regex("""(?:duration=|:)([0-9]+)""", RegexOption.IGNORE_CASE)
 private val LINKED_IMAGE_LINE_REGEX = Regex("""^\s*\[!\[(.*?)\]\((.*?)\)\]\((.*?)\)\s*$""", RegexOption.IGNORE_CASE)
-private val VIDEO_LINE_REGEX = Regex("^\\s*!\\[(.*?)\\]\\(([^\\s)]+\\.(?:mp4|webm|mov|m4v|3gp|m3u8)(?:\\?[^\\s)]*)?)\\)\\s*$", RegexOption.IGNORE_CASE)
-private val IMAGE_URL_LINE_REGEX = Regex("""^\s*!\[(.*?)\]\(((?:https?://|file://|content://|data:image/)[^\s)]+)\)\s*$""", RegexOption.IGNORE_CASE)
-private val IMAGE_PATH_LINE_REGEX = Regex("^\\s*!\\[(.*?)\\]\\(([^\\s)]+\\.(?:png|jpe?g|webp|gif|svg)(?:\\?[^\\s)]*)?)\\)\\s*$", RegexOption.IGNORE_CASE)
+// Capture alt text and one destination. The optional title stays out of the media source.
+private val MEDIA_LINE_REGEX = Regex(
+    """^\s*!\[((?:(?!\]\().)*+)\]\([ \t]*(?:<([^<>\p{Cntrl}]+)>|([^\s()<>"\p{Cntrl}]+))""" +
+        """(?:[ \t]+(?:"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'|\((?:\\.|[^()\\])*+\)))?[ \t]*\)\s*$"""
+)
+private val VIDEO_DESTINATION_REGEX = Regex("""^.+\.(?:mp4|webm|mov|m4v|3gp|m3u8)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+private val IMAGE_URL_REGEX = Regex("""^(?:https?://|file://|content://|data:image/).+$""", RegexOption.IGNORE_CASE)
+private val IMAGE_PATH_REGEX = Regex("""^.+\.(?:png|jpe?g|webp|gif|svg)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
 private val HEADER_LINE_REGEX = Regex("^(#{1,6})\\s+(.*)")
 private val TASK_LINE_REGEX = Regex("^[-*]\\s+\\[([ xX])\\]\\s+.*")
 private val TASK_PARTS_REGEX = Regex("^[-*]\\s+\\[([ xX])\\]\\s+(.*)")
@@ -664,6 +669,31 @@ private val ALERT_LINE_REGEX = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|I
 private val LIST_ITEM_LINE_REGEX = Regex("^[-*]\\s+.*")
 private val NUMBERED_LINE_REGEX = Regex("^\\d+\\.\\s+.*")
 private val NUMBERED_PARTS_REGEX = Regex("^(\\d+\\.)\\s+(.*)")
+
+private fun parseStandaloneMedia(line: String): MarkdownBlock? {
+    val match = MEDIA_LINE_REGEX.matchEntire(line) ?: return null
+    val (alt, bracketed, bare) = match.destructured
+    val destination = bracketed.ifEmpty { bare }
+    val isImageUrl = IMAGE_URL_REGEX.matches(destination)
+    // Decode spaces in bare filesystem paths. Preserve bracketed filenames and let URI handlers decode their own inputs.
+    val source = if (bracketed.isEmpty() && !isImageUrl) destination.replace("%20", " ") else destination
+
+    if (VIDEO_DESTINATION_REGEX.matches(destination)) return MarkdownBlock.Video(alt, source)
+    if (isImageUrl) {
+        val videoId = extractYouTubeVideoId(source)
+        if (videoId != null) {
+            return MarkdownBlock.YouTubeVideo(
+                videoId = videoId,
+                originalUrl = if (source.contains("youtube.com/watch") || source.contains("youtu.be")) source else "https://www.youtube.com/watch?v=$videoId",
+                title = alt.ifBlank { L.components.markdown.youtubeVideo },
+                customThumbnailUrl = if (source.contains("img.youtube.com")) source else null
+            )
+        }
+    } else if (!IMAGE_PATH_REGEX.matches(destination)) {
+        return null
+    }
+    return MarkdownBlock.Image(alt, source)
+}
 
 fun parseMarkdownBlocks(
     rawText: String,
@@ -1002,42 +1032,10 @@ fun parseMarkdownBlocks(
             continue
         }
 
-        // 5a-2. Video files: ![alt](path.mp4)
-        val videoMatch = VIDEO_LINE_REGEX.find(line)
-        if (videoMatch != null) {
-            result.add(MarkdownBlock.Video(alt = videoMatch.groupValues[1], url = videoMatch.groupValues[2]))
-            i++
-            continue
-        }
-
-        // 5b. Standalone Markdown Images: ![alt](url)
-        val imageMatch = IMAGE_URL_LINE_REGEX.find(line)
-        if (imageMatch != null) {
-            val alt = imageMatch.groupValues[1]
-            val url = imageMatch.groupValues[2]
-            val ytId = extractYouTubeVideoId(url)
-            if (ytId != null) {
-                result.add(
-                    MarkdownBlock.YouTubeVideo(
-                        videoId = ytId,
-                        originalUrl = if (url.contains("youtube.com/watch") || url.contains("youtu.be")) url else "https://www.youtube.com/watch?v=$ytId",
-                        title = alt.ifBlank { L.components.markdown.youtubeVideo },
-                        customThumbnailUrl = if (url.contains("img.youtube.com")) url else null
-                    )
-                )
-            } else {
-                result.add(MarkdownBlock.Image(alt = alt, url = url))
-            }
-            i++
-            continue
-        }
-
-        // 5b. Standalone image markdown with a plain path: ![alt](path.jpg).
-        val linkImgMatch = IMAGE_PATH_LINE_REGEX.find(line)
-        if (linkImgMatch != null) {
-            val alt = linkImgMatch.groupValues[1]
-            val url = linkImgMatch.groupValues[2]
-            result.add(MarkdownBlock.Image(alt = alt, url = url))
+        // 5b. Standalone Markdown images and videos.
+        val media = parseStandaloneMedia(line)
+        if (media != null) {
+            result.add(media)
             i++
             continue
         }

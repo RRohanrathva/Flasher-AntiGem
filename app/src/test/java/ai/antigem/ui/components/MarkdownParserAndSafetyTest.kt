@@ -14,6 +14,60 @@ import java.util.Date
 class MarkdownParserAndSafetyTest {
 
     @Test
+    fun standaloneImagesAcceptBracketedPathsAndSeparateTitles() {
+        val cases = mapOf(
+            "![Proof](/storage/emulated/0/Download/chatproof.png)" to "/storage/emulated/0/Download/chatproof.png",
+            "![Proof](/storage/emulated/0/Project/Ticket%20Booking/chatproof.png)" to "/storage/emulated/0/Project/Ticket Booking/chatproof.png",
+            "![Proof](</storage/emulated/0/Project/Ticket Booking/chatproof.png>)" to "/storage/emulated/0/Project/Ticket Booking/chatproof.png",
+            "![Proof]( </tmp/Ticket Booking/chatproof (1).PNG> )" to "/tmp/Ticket Booking/chatproof (1).PNG",
+            """![Proof](/tmp/chatproof.png "t")""" to "/tmp/chatproof.png",
+            """![Proof](</tmp/chat proof.png> "title (1)")""" to "/tmp/chat proof.png",
+            "![Proof](</tmp/score%20+.png>)" to "/tmp/score%20+.png",
+            "![Proof](<file:///tmp/Ticket%20Booking/chatproof.png>)" to "file:///tmp/Ticket%20Booking/chatproof.png",
+            "![Proof](<content://media/external/images/media/123>)" to "content://media/external/images/media/123",
+            "![Proof](<https://example.com/image?key=one%20two%2Bthree>)" to "https://example.com/image?key=one%20two%2Bthree",
+            "![Proof](data:image/png;base64,AA==)" to "data:image/png;base64,AA=="
+        )
+        for ((markdown, path) in cases) {
+            assertEquals(markdown, MarkdownBlock.Image("Proof", path), parseMarkdownBlocks(markdown).single())
+        }
+    }
+
+    @Test
+    fun standaloneVideosUseTheSameDestinationSyntax() {
+        val cases = mapOf(
+            "![Demo](/tmp/clip.mp4)" to "/tmp/clip.mp4",
+            "![Demo](/tmp/My%20Clips/clip.mp4)" to "/tmp/My Clips/clip.mp4",
+            """![Demo](</tmp/My Clips/clip (1).WEBM> "title")""" to "/tmp/My Clips/clip (1).WEBM",
+            "![Demo](<https://example.com/clip.m3u8?key=one%20two>)" to "https://example.com/clip.m3u8?key=one%20two"
+        )
+        for ((markdown, path) in cases) {
+            assertEquals(markdown, MarkdownBlock.Video("Demo", path), parseMarkdownBlocks(markdown).single())
+        }
+        val youtubeUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assertEquals(
+            MarkdownBlock.YouTubeVideo("dQw4w9WgXcQ", youtubeUrl, title = "Demo"),
+            parseMarkdownBlocks("![Demo](<$youtubeUrl>)").single()
+        )
+    }
+
+    @Test
+    fun standaloneMediaRequiresAValidDestinationAndTheWholeLine() {
+        val cases = listOf(
+            "![Proof](/tmp/Ticket Booking/chatproof.png)",
+            "![Demo](/tmp/Ticket Booking/clip.mp4)",
+            "![Proof](</tmp/chatproof.png)",
+            "![Proof](</tmp/read me.txt>)",
+            "![Proof](</tmp/chatproof.png>) extra text",
+            "![Proof](</tmp/chatproof.png>) ![Other](</tmp/other.png>)",
+            """![Proof](/tmp/chatproof.png "unclosed title)"""
+        )
+        for (markdown in cases) {
+            assertEquals(markdown, MarkdownBlock.Paragraph(markdown), parseMarkdownBlocks(markdown).single())
+        }
+    }
+
+    @Test
     fun partialStreamedFencesMatchFinalBlockTypesAndFlipCompleteFlag() {
         val unclosedCode = "```kotlin\nfun hello() = 1"
         val closedCode = "$unclosedCode\n```"

@@ -28,9 +28,7 @@ object HubMediaResolver {
     private val resolvedFiles = ConcurrentHashMap<String, String>()
     private val downloadMutex = Mutex()
 
-    fun normalizeKey(uriOrPath: String): String {
-        return uriOrPath.trim().removePrefix("file://")
-    }
+    fun normalizeKey(uriOrPath: String): String = localPathOf(uriOrPath.trim())
 
     /**
      * The file a source was resolved to in this process (its cached copy, or the phone file it is), or null when it
@@ -40,7 +38,7 @@ object HubMediaResolver {
         if (uriOrPath.isBlank()) return null
         val key = normalizeKey(uriOrPath)
         val uri = resolvedFiles[key] ?: return null
-        val file = File(uri.removePrefix("file://"))
+        val file = File(localPathOf(uri))
         if (file.isFile) return file
         resolvedFiles.remove(key, uri)
         return null
@@ -49,7 +47,7 @@ object HubMediaResolver {
     /** The resolved `file://` uri of [key] when its file is still there (a trimmed copy is forgotten). */
     private fun liveUri(key: String): String? {
         val uri = resolvedFiles[key] ?: return null
-        if (File(uri.removePrefix("file://")).isFile) return uri
+        if (File(localPathOf(uri)).isFile) return uri
         resolvedFiles.remove(key, uri)
         return null
     }
@@ -232,7 +230,7 @@ object HubMediaResolver {
         }
         if (s.startsWith("content://")) return null
         if (!ai.antigem.data.preferences.AuthPreferences.currentRemoteMode) return null
-        val path = s.removePrefix("file://")
+        val path = localPathOf(s)
         // a file that exists on this phone (for example a video you attached) is always used directly
         if (runCatching { File(path).canRead() }.getOrDefault(false)) return null
         val base = ai.antigem.data.preferences.AuthPreferences.currentBridgeHttpUrl.trimEnd('/')
@@ -313,7 +311,7 @@ object HubMediaResolver {
 
         val directFile = File(key)
         if (directFile.exists() && directFile.canRead()) {
-            val res = "file://${directFile.absolutePath}"
+            val res = android.net.Uri.fromFile(directFile).toString()
             resolvedFiles[key] = res
             return res
         }
@@ -350,7 +348,7 @@ object HubMediaResolver {
 
         val directFile = File(key)
         if (directFile.exists() && directFile.canRead()) {
-            val localUri = "file://${directFile.absolutePath}"
+            val localUri = android.net.Uri.fromFile(directFile).toString()
             resolvedFiles[key] = localUri
             return@withContext localUri
         }
@@ -396,7 +394,7 @@ object HubMediaResolver {
 
     /** Marks a cached copy as just used, so the cache trim removes it last (phone files are left alone). */
     private fun touch(uri: String) {
-        val file = File(uri.removePrefix("file://"))
+        val file = File(localPathOf(uri))
         if (file.parentFile?.name == HUB_MEDIA_DIR) ai.antigem.data.files.CacheJanitor.touch(file)
     }
 

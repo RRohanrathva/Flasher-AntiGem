@@ -174,7 +174,7 @@ object ArtifactDownloadHelper {
         }
 
         // 3. Local filesystem
-        val clean = source.removePrefix("file://")
+        val clean = HubMediaResolver.normalizeKey(source)
         val localFile = File(clean)
         if (localFile.exists() && localFile.canRead() && localFile.length() > 0) {
             return try {
@@ -209,7 +209,7 @@ object ArtifactDownloadHelper {
                 null
             }
         } else if (resolved.startsWith("file://")) {
-            val f = File(resolved.removePrefix("file://"))
+            val f = File(HubMediaResolver.normalizeKey(resolved))
             if (f.exists() && f.canRead()) {
                 return try {
                     f.readBytes()

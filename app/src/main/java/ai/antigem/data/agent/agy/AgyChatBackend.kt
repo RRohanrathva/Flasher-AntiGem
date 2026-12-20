@@ -2405,7 +2405,9 @@ class AgyChatBackend(
                 val source = java.io.File(att.path).takeIf { it.isFile && it.canRead() }
                     ?: ai.antigem.data.remote.HubMediaResolver.cachedFile(att.path)
                     ?: ai.antigem.data.remote.HubMediaResolver.resolveMediaUri(application, att.path, agyHubClient, hubUrl)
-                        .takeIf { it.startsWith("file://") }?.let { java.io.File(it.removePrefix("file://")) }?.takeIf { it.isFile }
+                        .takeIf { it.startsWith("file://") }
+                        ?.let { java.io.File(ai.antigem.data.remote.HubMediaResolver.normalizeKey(it)) }
+                        ?.takeIf { it.isFile }
                 val copy = source?.let { ai.antigem.data.media.InlineMediaStore.fileForBytes(it.readBytes(), att.mimeType) }
                 if (copy == null) {
                     Log.w("ChatViewModel", "Edit: attachment not found: ${att.name} (${att.path})")

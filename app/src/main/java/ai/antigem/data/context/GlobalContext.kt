@@ -163,9 +163,10 @@ object GlobalContext {
                 append("\n")
             }
         }
-        append("$h Showing things in this chat (paths absolute, no spaces, each on its own line)\n")
+        append("$h Showing things in this chat (use absolute paths and put each item on its own line)\n")
         append("- Image: `![caption](/abs/path/pic.png)` · Video: `![caption](/abs/path/clip.mp4)` (plays in the chat)\n")
-        append("- File: `[name](/abs/path/file.ext)` (the user taps to open)\n")
+        append("- Wrap an image or video path with spaces or parentheses in angle brackets, as in `![caption](</abs/My Project/pic (1).png>)`.\n")
+        append("- A file link like `[name](/abs/path/file.ext)` opens when tapped. Use `%20` for spaces in file links.\n")
         append("- Live web page / mini app: a ```html_app block runs in the chat (one HTML document). Several files: name each block (```html_app:index.html, ```css:style.css, ```js:js/app.js …); relative links, ES module imports and fetch of those files work. A site on disk: put only the absolute path of its .html file in the block. alert(), confirm(), prompt() and new tabs don't work: show messages inside the page.\n")
         append("Show images, videos and documents you create this way instead of only naming the path.\n\n")
         append("$h Asking the user\n")
