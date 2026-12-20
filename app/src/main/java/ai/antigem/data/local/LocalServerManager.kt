@@ -1,6 +1,9 @@
 package ai.antigem.data.local
 
+import ai.antigem.data.agent.AgentPreferences
 import ai.antigem.data.devicelink.*
+import ai.antigem.domain.model.AgentKind
+import ai.antigem.i18n.L
 import android.content.Context
 import android.os.Environment
 import android.util.Log
@@ -8,14 +11,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyBridgeService
 import ai.antigem.data.local.chroot.ChrootManager
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 sealed class LocalServerStatus {
     object Idle : LocalServerStatus()
@@ -45,10 +49,47 @@ object LocalServerManager {
 
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var exitObserverJob: Job? = null
-    private var activeJob: Job? = null
+    @Volatile private var activeJob: Job? = null
+    private val operationLock = Mutex()
+    private var localContext: Context? = null
+    @Volatile private var recoveryEnabled = false
+
+    private fun stopKey(context: Context) =
+        if (ChrootManager.isActive(context)) "chroot_manually_stopped" else "manually_stopped"
+
+    private fun manuallyStopped(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(stopKey(context), false)
+
+    private fun rememberStop(context: Context, stopped: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(stopKey(context), stopped).apply()
+    }
+
+    // A cancelled blocking HTTP call or PTY launch may still be finishing. Wait for it before
+    // touching the session again, and let a user action supersede a pending foreground check.
+    @Synchronized
+    private fun submitLocal(operation: suspend () -> Unit): Job {
+        activeJob?.cancel()
+        return managerScope.launch(start = CoroutineStart.LAZY) {
+            operationLock.withLock {
+                ensureActive()
+                try {
+                    operation()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    ensureActive()
+                    Log.e(TAG, "Local server operation failed", failure)
+                    _status.value = LocalServerStatus.Error(failure.message ?: L.local.serverManager.operationFailed)
+                }
+            }
+        }.also {
+            activeJob = it
+            it.start()
+        }
+    }
 
     // Track whether auto-start has already run during the lifetime of this app process
-    private var hasInitialAutoStarted = false
+    @Volatile private var hasInitialAutoStarted = false
 
     private const val PREFS_NAME = "local_server_prefs"
     private const val KEY_BRIDGE_LAST_UPDATE_TIME = "bridge_last_update_time"
@@ -327,7 +368,7 @@ object LocalServerManager {
         }
         val claudeCmd = if (isChroot) authPrefs.getChrootClaudeBinSync().trim().ifBlank { ai.antigem.data.remote.RemoteServerManager.DEFAULT_CLAUDE_BIN }
             else authPrefs.getClaudeBinaryPathSync().trim()
-        val claudeBinParam = if (claudeCmd.isNotBlank() && ai.antigem.domain.model.AgentKind.CLAUDE in ai.antigem.data.agent.AgentPreferences.enabledSync(context)) {
+        val claudeBinParam = if (claudeCmd.isNotBlank() && AgentKind.CLAUDE in AgentPreferences.enabledSync(context)) {
             " --claude-bin \"$claudeCmd\""
         } else {
             ""
@@ -335,7 +376,7 @@ object LocalServerManager {
 
         val openCodeCmd = if (isChroot) authPrefs.getChrootOpenCodeBinSync().trim().ifBlank { ai.antigem.data.remote.RemoteServerManager.DEFAULT_OPENCODE_BIN }
             else authPrefs.getOpenCodeBinaryPathSync().trim()
-        val openCodeBinParam = if (openCodeCmd.isNotBlank() && ai.antigem.domain.model.AgentKind.OPENCODE in ai.antigem.data.agent.AgentPreferences.enabledSync(context)) {
+        val openCodeBinParam = if (openCodeCmd.isNotBlank() && AgentKind.OPENCODE in AgentPreferences.enabledSync(context)) {
             " --opencode-bin \"$openCodeCmd\""
         } else {
             ""
@@ -343,14 +384,14 @@ object LocalServerManager {
 
         val codexCmd = if (isChroot) authPrefs.getChrootCodexBinSync().trim().ifBlank { ai.antigem.data.remote.RemoteServerManager.DEFAULT_CODEX_BIN }
             else authPrefs.getCodexBinaryPathSync().trim()
-        val codexBinParam = if (codexCmd.isNotBlank() && ai.antigem.domain.model.AgentKind.CODEX in ai.antigem.data.agent.AgentPreferences.enabledSync(context)) {
+        val codexBinParam = if (codexCmd.isNotBlank() && AgentKind.CODEX in AgentPreferences.enabledSync(context)) {
             " --codex-bin \"$codexCmd\""
         } else {
             ""
         }
 
         // agents switched off in the app never run (no AGY hub / no Claude Code endpoints)
-        val agentFlags = ai.antigem.data.agent.AgentPreferences.bridgeFlags(context)
+        val agentFlags = AgentPreferences.bridgeFlags(context)
 
         // --no-proxy-headers: on the phone every app reaches the bridge on loopback, so X-Forwarded-For can't be trusted
         // (it would let them get around the failure limit); an older bridge ignores the flag
@@ -373,12 +414,14 @@ object LocalServerManager {
     /**
      * Immediate force kill for service notification exit (closes session and finishes processes)
      */
+    @Synchronized
     fun forceKillAll() {
         if (AuthPreferences.currentRemoteMode) {
             // Leaving the app must not stop the server: only drop the SSH connection and its forwards
             ai.antigem.data.remote.RemoteServerManager.disconnect()
             return
         }
+        recoveryEnabled = false
         exitObserverJob?.cancel()
         exitObserverJob = null
         activeJob?.cancel()
@@ -410,18 +453,13 @@ object LocalServerManager {
         if (AuthPreferences.currentRemoteMode) {
             // The server is another machine managed over SSH: no local bootstrap needed
             if (hasInitialAutoStarted) return
-            if (!ai.antigem.data.agent.AgentPreferences.hasChosenSync(context)) return
+            if (!AgentPreferences.hasChosenSync(context)) return
             hasInitialAutoStarted = true
             ai.antigem.data.remote.RemoteServerManager.autoStart(context)
             return
         }
-        if (hasInitialAutoStarted) {
-            Log.d(
-                TAG,
-                "[ServerManager] Initial auto-start already executed for this process, skipping autoStartOnAppLaunch"
-            )
-            return
-        }
+        localContext = context.applicationContext
+        if (hasInitialAutoStarted || manuallyStopped(context)) return
         if (!LocalEnvironmentManager.isInstalled(context)) {
             Log.d(TAG, "[ServerManager] Bootstrap not installed yet, deferring auto-start until installation completes")
             return
@@ -430,7 +468,7 @@ object LocalServerManager {
             Log.d(TAG, "[ServerManager] No server executable found in home directory, skipping autoStartOnAppLaunch")
             return
         }
-        if (!ai.antigem.data.agent.AgentPreferences.hasChosenSync(context)) {
+        if (!AgentPreferences.hasChosenSync(context)) {
             // the server starts with the agent flags: wait for the first-launch agent choice
             Log.d(TAG, "[ServerManager] Agents not chosen yet, deferring auto-start until the choice is made")
             return
@@ -439,45 +477,95 @@ object LocalServerManager {
         startServer(context, forceRestart = false)
     }
 
+    /** Called once when a chat window becomes visible, never from the background service. */
+    @Synchronized
+    fun onChatVisible(context: Context) {
+        if (!recoveryEnabled || AuthPreferences.isRemoteEndpoint() || activeJob?.isActive == true ||
+            linkWindow != null || manuallyStopped(context)
+        ) return
+        val app = context.applicationContext
+        val session = _serverSession.value ?: return
+        val url = AuthPreferences.currentBridgeHttpUrl.trimEnd('/')
+        submitLocal {
+            fun stillLocal() = recoveryEnabled && !AuthPreferences.isRemoteEndpoint() &&
+                url == AuthPreferences.currentBridgeHttpUrl.trimEnd('/') && session === _serverSession.value &&
+                linkWindow == null && chrootBridgeMode == ChrootManager.isActive(app) && !manuallyStopped(app)
+
+            val checkHub = !chrootBridgeMode && AgentKind.AGY in AgentPreferences.enabledSync(app)
+            val action = foregroundRecovery(
+                eligible = ::stillLocal,
+                listening = { bridgeStillUp("$url/api/health") },
+                hubStatus = { if (checkHub) AgyBridgeService.instance.fetchServerStatus(url)?.status else null }
+            )
+            currentCoroutineContext().ensureActive()
+            if (!stillLocal()) return@submitLocal
+            when (action) {
+                ForegroundRecovery.NONE -> return@submitLocal
+                ForegroundRecovery.BRIDGE -> {
+                    Log.i(TAG, "Local bridge disappeared, restarting once on foreground")
+                    startServerInternal(app, forceRestart = true)
+                    return@submitLocal
+                }
+                ForegroundRecovery.HUB -> Unit
+            }
+
+            // The bridge survived. It can revive its own exited hub without interrupting other agents.
+            val request = Request.Builder().url("$url/api/agy/hub/recover").post("{}".toRequestBody(null)).build()
+            try {
+                AgyBridgeService.instance.fastClient.newCall(request).execute().use {
+                    if (!it.isSuccessful) Log.w(TAG, "AGY recovery request returned HTTP ${it.code}")
+                }
+            } catch (e: java.io.IOException) {
+                Log.w(TAG, "Could not request AGY recovery", e)
+            }
+        }
+    }
+
+    @Synchronized
     fun startServer(context: Context, forceRestart: Boolean = false) {
         if (AuthPreferences.currentRemoteMode) {
             hasInitialAutoStarted = true
             ai.antigem.data.remote.RemoteServerManager.start(context, forceRestart)
             return
         }
-        linkWindow?.cancel()
-        if (hasServerScript(context)) {
-            hasInitialAutoStarted = true
-        }
-        activeJob?.cancel()
-        activeJob = managerScope.launch {
-            startServerInternal(context, forceRestart)
-        }
+        launchLocal(context.applicationContext, forceRestart)
     }
 
-    private suspend fun startServerInternal(context: Context, forceRestart: Boolean) {
-        val current = _status.value
-        var existingSession = _serverSession.value
+    @Synchronized
+    private fun launchLocal(app: Context, forceRestart: Boolean): Job {
+        localContext = app
+        rememberStop(app, false)
+        linkWindow?.cancel()
+        if (hasServerScript(app)) hasInitialAutoStarted = true
+        return submitLocal { startServerInternal(app, forceRestart) }
+    }
 
-        if (!forceRestart && existingSession != null && !existingSession.isExited.value && (current is LocalServerStatus.Running || current is LocalServerStatus.Starting)) {
-            Log.d(TAG, "[ServerManager] Server session already running, skipping start")
-            return
-        }
-
-        // a restart always starts the bridge in a new session (see retireServerSession)
-        if (forceRestart && existingSession != null) {
-            retireServerSession(existingSession)
-            existingSession = null
-        }
-
-        if (!LocalEnvironmentManager.isInstalled(context)) {
-            Log.d(TAG, "[ServerManager] Bootstrap not installed, skipping server start")
-            return
-        }
-
-        val appContext = context.applicationContext
+    private suspend fun startServerInternal(appContext: Context, forceRestart: Boolean) {
+        val existingSession = _serverSession.value
+        if (!forceRestart && existingSession != null && !existingSession.isExited.value &&
+            _status.value is LocalServerStatus.Running && bridgeStillUp(healthUrl())
+        ) return
+        if (!LocalEnvironmentManager.isInstalled(appContext)) return
+        recoveryEnabled = false
+        exitObserverJob?.cancelAndJoin()
+        exitObserverJob = null
+        _status.value = LocalServerStatus.Starting
         if (ChrootManager.isActive(appContext)) {
             startChrootServer(appContext, forceRestart, existingSession)
+            recoveryEnabled = _status.value is LocalServerStatus.Running
+            return
+        }
+
+        chrootBridgeMode = false
+        val processes = LocalServerProcesses(appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+        if (existingSession != null || forceRestart || (processes.hasPreviousRun && bridgeStillUp(healthUrl()))) {
+            retireServerSession(existingSession)
+            currentCoroutineContext().ensureActive()
+        }
+        processes.finishPreviousRun()
+        if (!AuthPreferences.isRemoteEndpoint() && !awaitPortRelease()) {
+            // Never launch another bridge on a port that has not been released.
+            _status.value = LocalServerStatus.Error(L.local.serverManager.portBusy)
             return
         }
 
@@ -496,53 +584,47 @@ object LocalServerManager {
         LocalEnvironmentManager.ensureDefaultPackages(appContext)
 
         val command = resolveServerCommand(appContext)?.let { base ->
-            if (ai.antigem.domain.model.AgentKind.AGY in ai.antigem.data.agent.AgentPreferences.enabledSync(appContext) &&
+            if (AgentKind.AGY in AgentPreferences.enabledSync(appContext) &&
                 ai.antigem.data.agent.agy.AgyProvider.supported()
             ) base + ai.antigem.data.agent.agy.AgyProvider.launchFlags() else base
         }
         if (command == null) {
-            Log.d(TAG, "[ServerManager] No start or server executable found in home directory")
+            _status.value = LocalServerStatus.Error("No bridge command")
             return
         }
 
-        _status.value = LocalServerStatus.Starting
-
-        // If a persistent terminal session is already alive, reuse it and execute command inside it
-        if (existingSession != null && !existingSession.isExited.value) {
-            Log.d(TAG, "[ServerManager] Reusing the active terminal session to launch the IDE bridge")
-            existingSession.write("\u0003")
-            delay(150)
-            existingSession.write("cd \$HOME && $command\n")
-            _status.value = LocalServerStatus.Running()
-            return
-        }
-
-        Log.d(
-            TAG,
-            "[ServerManager] Launching the IDE bridge in a dedicated terminal session"
-        )
-
+        currentCoroutineContext().ensureActive()
+        val launch = processes.command(command)
         val session = withContext(Dispatchers.Main) {
             LocalPtySession(
                 id = "server-runner-pty",
                 initialTitle = "Server Runner",
                 context = appContext,
                 isSsh = false,
-                initialCommand = command,
+                initialCommand = launch,
+                execShellAfterCommand = false,
+                showExitNotice = false,
                 initialCols = 80,
                 initialRows = 24
-            )
+            ).also { _serverSession.value = it }
         }
 
-        _serverSession.value = session
-        _status.value = LocalServerStatus.Running()
-
-        exitObserverJob?.cancel()
+        val health = healthUrl()
+        val ready = withTimeoutOrNull(15_000L) {
+            while (!session.isExited.value && !bridgeHealthy(health)) delay(200)
+            !session.isExited.value
+        } == true
+        currentCoroutineContext().ensureActive()
+        if (ready) {
+            _status.value = LocalServerStatus.Running()
+            recoveryEnabled = true
+        } else if (!session.isExited.value) {
+            _status.value = LocalServerStatus.Error(L.local.serverManager.startTimeout)
+        }
         exitObserverJob = managerScope.launch {
-            session.isExited.collect { isExited ->
-                if (isExited) {
-                    _status.value = LocalServerStatus.Stopped(exitCode = 0)
-                }
+            session.isExited.first { it }
+            if (isActive && session === _serverSession.value) {
+                _status.value = LocalServerStatus.Stopped(exitCode = session.terminalSession.exitStatus)
             }
         }
     }
@@ -635,6 +717,9 @@ object LocalServerManager {
      */
     fun onChrootStopped() {
         if (!chrootBridgeMode) return
+        recoveryEnabled = false
+        chrootContext?.let { rememberStop(it, true) }
+        activeJob?.cancel()
         exitObserverJob?.cancel()
         exitObserverJob = null
         AgyBridgeService.instance.notifyLocalStopped()
@@ -670,29 +755,35 @@ object LocalServerManager {
         false
     }
 
-    /**
-     * A restart starts the bridge in a new terminal session instead of typing the command into the old one. The old
-     * session can still be running the bridge while it stops (it drops the app's connection first, then stops the
-     * agents and the hub), and the Ctrl+C sent to stop it also ends zsh's `-c` line, so its `exec login` never ran:
-     * the session closed and the typed start command was lost (the server stopped and did not come back).
-     * Waits until the old bridge is gone (its session ended or its port refuses connections, 15 s at most), then
-     * closes that session.
-     */
-    private suspend fun retireServerSession(session: LocalPtySession) {
-        _status.value = LocalServerStatus.Starting
-        // its exit must not mark the new server stopped
-        exitObserverJob?.cancel()
-        exitObserverJob = null
-        val healthUrl = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/health"
-        withTimeoutOrNull(15_000L) {
-            while (!session.isExited.value && bridgeStillUp(healthUrl)) delay(250)
-        }
-        if (!session.isExited.value) session.close()
+    private fun healthUrl() = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/health"
+
+    private suspend fun awaitPortRelease(): Boolean {
+        val health = healthUrl()
+        return withTimeoutOrNull(2_000L) {
+            while (bridgeStillUp(health)) delay(100)
+            true
+        } == true
     }
 
-    /** False once the bridge's port refuses connections; a slow answer while it stops still counts as up. */
+    /** The PTY and the listener can disappear in either order. Keep the transcript for the log dialog. */
+    private suspend fun retireServerSession(session: LocalPtySession?) {
+        val health = healthUrl()
+        requestBridgeShutdown()
+        withTimeoutOrNull(5_000L) {
+            while (bridgeStillUp(health) || session?.isExited?.value == false) delay(150)
+        }
+        if (session != null && !session.isExited.value) session.close()
+        AgyBridgeService.instance.notifyLocalStopped()
+    }
+
+    // Use a fresh connection. A pooled socket can report EOF long after Android killed
+    // the bridge. Only a refused connection is evidence that the port is free.
     private fun bridgeStillUp(healthUrl: String): Boolean = try {
-        AgyBridgeService.instance.fastClient.newCall(Request.Builder().url(healthUrl).get().build()).execute().close()
+        val uri = java.net.URI(healthUrl)
+        val port = uri.port.takeIf { it > 0 } ?: uri.toURL().defaultPort
+        java.net.Socket(java.net.Proxy.NO_PROXY).use {
+            it.connect(java.net.InetSocketAddress(uri.host, port), 500)
+        }
         true
     } catch (_: java.net.ConnectException) {
         false
@@ -700,102 +791,56 @@ object LocalServerManager {
         true
     }
 
+    @Synchronized
     fun stopServer() {
         if (AuthPreferences.currentRemoteMode) {
             ai.antigem.data.remote.RemoteServerManager.stop()
             return
         }
-        activeJob?.cancel()
-        activeJob = managerScope.launch {
-            stopServerInternal()
-        }
+        localContext?.let { rememberStop(it, true) }
+        recoveryEnabled = false
+        submitLocal { stopServerInternal() }
     }
 
     private suspend fun stopServerInternal() {
+        exitObserverJob?.cancelAndJoin()
+        exitObserverJob = null
+        recoveryEnabled = false
         _status.value = LocalServerStatus.Stopping
         if (chrootBridgeMode) {
             stopChrootServer()
             return
         }
-
-        val bridgeUrl = AuthPreferences.currentBridgeHttpUrl
-        val session = _serverSession.value
-
-        // 1. Send graceful shutdown HTTP request to the Go IDE bridge
-        withContext(Dispatchers.IO) {
-            try {
-                val req = Request.Builder()
-                    .url("$bridgeUrl/api/shutdown")
-                    .post("{}".toRequestBody(null))
-                    .build()
-                AgyBridgeService.instance.fastClient.newCall(req).execute().close()
-            } catch (_: Exception) {
-            }
+        retireServerSession(_serverSession.value)
+        localContext?.let {
+            LocalServerProcesses(it.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)).finishPreviousRun()
         }
-
-        // 2. Also send Ctrl+C to persistent PTY terminal session
-        if (session != null && !session.isExited.value) {
-            try {
-                session.write("\u0003")
-            } catch (_: Exception) {
-            }
-        }
-
-        // 3. Send pkill to terminate any child tree processes (agy daemon, child node processes)
-        if (session != null && !session.isExited.value) {
-            try {
-                session.write("pkill -f gemini-server; pkill -f 'server -f'; pkill -f 'agy '\n")
-            } catch (_: Exception) {
-            }
-        }
-
-        // 4. Wait for SystemConnectionState to transition to Offline
-        withTimeoutOrNull(2500L) {
-            while (AgyBridgeService.instance.systemConnectionState.value !is ai.antigem.data.remote.SystemConnectionState.Offline) {
-                delay(150)
-            }
-        }
-
-        AgyBridgeService.instance.notifyLocalStopped()
-        // Retain _serverSession.value so terminal logs and history remain fully visible in the dialog
         _status.value = LocalServerStatus.Stopped(exitCode = 0)
     }
 
-    /** Restarts the server and waits until it is starting again (agent selection changed). */
     suspend fun restartServerAndWait(context: Context) {
         if (AuthPreferences.currentRemoteMode) {
             hasInitialAutoStarted = true
             ai.antigem.data.remote.RemoteServerManager.restartAndWait(context)
             return
         }
-        hasInitialAutoStarted = true
-        activeJob?.cancel()
-        _status.value = LocalServerStatus.Starting
-        stopServerInternal()
-        delay(200)
-        startServerInternal(context, forceRestart = true)
+        launchLocal(context.applicationContext, forceRestart = true).join()
     }
 
-    /**
-     * Stops the server and ends its terminal session for good (the app restarts next, e.g. after the agent
-     * selection changed): nothing of the old server may keep running.
-     */
+    /** Internal teardown for a runtime or configuration change, not a manual Stop. */
     suspend fun stopServerCompletely() {
+        hasInitialAutoStarted = true
         if (AuthPreferences.currentRemoteMode) {
-            hasInitialAutoStarted = true
             ai.antigem.data.remote.RemoteServerManager.stopCompletely()
             return
         }
-        hasInitialAutoStarted = true
-        activeJob?.cancel()
-        stopServerInternal()
-        // let the bridge finish stopping its children (Claude processes, the AGY hub) before the session is closed
-        withTimeoutOrNull(5_000L) {
-            while (AgyBridgeService.instance.systemConnectionState.value !is ai.antigem.data.remote.SystemConnectionState.Offline) {
-                delay(150)
-            }
-        }
-        forceKillAll()
+        recoveryEnabled = false
+        submitLocal {
+            stopServerInternal()
+            _serverSession.value?.close()
+            _serverSession.value = null
+            chrootBridgeMode = false
+        }.join()
     }
 
     fun restartServer(context: Context) {
@@ -804,13 +849,6 @@ object LocalServerManager {
             ai.antigem.data.remote.RemoteServerManager.restart(context)
             return
         }
-        hasInitialAutoStarted = true
-        activeJob?.cancel()
-        activeJob = managerScope.launch {
-            _status.value = LocalServerStatus.Starting
-            stopServerInternal()
-            delay(200)
-            startServerInternal(context, forceRestart = true)
-        }
+        launchLocal(context.applicationContext, forceRestart = true)
     }
 }

@@ -947,7 +947,17 @@ func run(options devicelink.Options, args []string) int {
 		}
 	}
 
-	if !options.Managed {
+	phoneServer := !options.Managed && os.Getenv("ANTIGEM_SERVER_RUN") != ""
+	if phoneServer {
+		// A second runner must fail before it can launch another hub.
+		var err error
+		listener, err = net.Listen("tcp", server.Addr)
+		if err != nil {
+			log.Printf("Server error: %v", err)
+			return 1
+		}
+		defer listener.Close()
+	} else if !options.Managed {
 		go func() {
 			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("Server error: %v", err)
@@ -986,7 +996,7 @@ func run(options devicelink.Options, args []string) int {
 	hubMgr = hub.NewHubManager(hubPort, cfg.WorkspaceDir, cfg.AppDataDir, secToken, resolvedAgyBin)
 	hubMgr.NoPatch = noAgyPatch
 	hubMgr.BlockTelemetry = noTelemetry
-	hub.OnlyOwnHub = noAgyPatch
+	hub.OnlyOwnHub = noAgyPatch || phoneServer
 	if skipHub {
 		hubMgr.Disabled = true
 		hubMgr.SetStopped()
@@ -1021,9 +1031,36 @@ func run(options devicelink.Options, args []string) int {
 		hubMgr.StartContinuousMonitor()
 	}
 
-	if shouldStartHub {
+	if phoneServer {
+		if !skipHub {
+			mux.HandleFunc("POST /api/agy/hub/recover", func(w http.ResponseWriter, r *http.Request) {
+				go func() {
+					if err := hubMgr.RecoverExited(); err != nil {
+						log.Printf("[Hub] Foreground recovery: %v", err)
+					}
+				}()
+				w.WriteHeader(http.StatusAccepted)
+			})
+		}
+		go func() {
+			if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+				log.Printf("Server error: %v", err)
+				h.OnShutdown()
+			}
+		}()
+	}
+
+	startHub := func() {
 		if err := hubMgr.Start(); err != nil {
 			fmt.Printf(" \033[31m[!] Warning starting AGY Hub:\033[0m %v\n", err)
+		}
+	}
+	if shouldStartHub {
+		if phoneServer {
+			// Keep shutdown responsive even while Start waits for the hub port.
+			go startHub()
+		} else {
+			startHub()
 		}
 	}
 

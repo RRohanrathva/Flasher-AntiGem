@@ -65,6 +65,7 @@ class FloatingChatActivity : SafeComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ai.antigem.data.local.LocalServerManager.onChatVisible(applicationContext)
         AntiGemService.startForChatScreen(this)
     }
 

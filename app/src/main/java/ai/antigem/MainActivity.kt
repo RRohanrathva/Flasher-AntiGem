@@ -1261,6 +1261,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (mainReady) ai.antigem.data.local.LocalServerManager.onChatVisible(applicationContext)
+    }
+
     override fun onResume() {
         super.onResume()
         if (!mainReady) return

@@ -595,17 +595,35 @@ func (m *HubManager) IsRunning() bool {
 
 // Start launches agy --hub with interactive feedback, a spinner, and non-blocking update bypass.
 func (m *HubManager) Start() error {
+	return m.start(false)
+}
+
+// RecoverExited retries only an unexpected exit of our own child. The app may have
+// observed an old status, so recheck under the same lock that launches the process.
+func (m *HubManager) RecoverExited() error {
+	return m.start(true)
+}
+
+func (m *HubManager) canRecoverLocked() bool {
+	return (m.status == HubStatusError || m.status == HubStatusStopped) &&
+		!m.stopping && !m.providerPending && !m.agyMissing && !m.isExternal && !m.isRunning &&
+		m.cmd != nil && m.processDone != nil && !m.ownHubAliveLocked()
+}
+
+func (m *HubManager) start(recoverExited bool) error {
 	if m.Disabled {
 		return fmt.Errorf("Antigravity is turned off in the app")
 	}
 	m.mu.Lock()
-	if m.Headless || m.geminiKey != "" || m.providerPending {
-		select {
-		case <-m.monitorStop:
-			m.mu.Unlock()
-			return context.Canceled
-		default:
-		}
+	select {
+	case <-m.monitorStop:
+		m.mu.Unlock()
+		return context.Canceled
+	default:
+	}
+	if recoverExited && !m.canRecoverLocked() {
+		m.mu.Unlock()
+		return nil
 	}
 	if m.providerPending {
 		m.mu.Unlock()
@@ -620,6 +638,10 @@ func (m *HubManager) Start() error {
 	}
 	// 1. Check if already active and responding to RPC requests
 	if m.isHubReady() {
+		if recoverExited {
+			m.mu.Unlock()
+			return nil
+		}
 		if m.Headless || m.geminiKey != "" {
 			m.setStatusLocked(HubStatusError, "hub port occupied")
 			m.mu.Unlock()
@@ -852,6 +874,11 @@ func (m *HubManager) Start() error {
 	// Supervise process exit in background
 	go func() {
 		err := cmd.Wait()
+		// Android can kill just agy. End any helpers still in its dedicated
+		// process group before advertising the exit to the phone.
+		if runtime.GOOS == "android" && os.Getenv("ANTIGEM_SERVER_RUN") != "" {
+			procgroup.Terminate(cmd.Process.Pid, true)
+		}
 		cancel()
 		streamWg.Wait() // Ensure all remaining output is drained and processed
 		m.mu.Lock()
@@ -868,13 +895,9 @@ func (m *HubManager) Start() error {
 		} else {
 			m.setStatusLocked(HubStatusStopped, "")
 		}
+		close(doneChan)
 		m.mu.Unlock()
 		processExited <- err
-		select {
-		case <-doneChan:
-		default:
-			close(doneChan)
-		}
 	}()
 
 	// Loading animation while waiting for port and RPC server readiness
@@ -892,14 +915,15 @@ func (m *HubManager) Start() error {
 		select {
 		case err := <-processExited:
 			m.mu.Lock()
-			stopping := m.stopping
+			stopping := m.stopping || m.cmd != cmd
 			m.mu.Unlock()
 			if stopping {
 				return nil
 			}
 			fmt.Printf("\r\033[K \033[31m[✗]\033[0m AGY Hub process terminated: %v\n", err)
 			m.dumpRecentLogs()
-			m.setStatus(HubStatusError, fmt.Sprintf("Process exited: %v", err))
+			// The supervisor already published this exit. A foreground recovery
+			// may have started another child while we printed the logs.
 			return fmt.Errorf("agy hub process exited unexpectedly: %w", err)
 		default:
 		}
