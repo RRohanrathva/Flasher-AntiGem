@@ -36,6 +36,14 @@ object SafeClipboard {
     /** Whether [text] is small enough to copy, for a screen that shows its own message instead. */
     fun fits(text: CharSequence): Boolean = text.length <= MAX_CHARS
 
+    /** Shows the clipboard size error when a caller counted the text without building it. */
+    internal fun checkSize(context: Context, chars: Int): Boolean {
+        if (chars <= MAX_CHARS) return true
+        val format = NumberFormat.getIntegerInstance()
+        showError(context, L.common.tooBigToCopy(format.format(chars), format.format(MAX_CHARS)))
+        return false
+    }
+
     /**
      * Copies [text] as plain text. [sensitive] marks it so Android 13+ hides it in the copy preview and keyboards leave
      * it out of their clipboard history. Returns false, after showing the error, when nothing was copied.
@@ -49,11 +57,7 @@ object SafeClipboard {
     /** Copies [clip] when its text fits; returns false, after showing the error, when nothing was copied. */
     fun copy(context: Context, clip: ClipData): Boolean {
         val chars = charsOf(clip)
-        if (chars > MAX_CHARS) {
-            val format = NumberFormat.getIntegerInstance()
-            showError(context, L.common.tooBigToCopy(format.format(chars), format.format(MAX_CHARS)))
-            return false
-        }
+        if (!checkSize(context, chars)) return false
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (clipboard == null) {
             showError(context, L.common.couldNotCopy)

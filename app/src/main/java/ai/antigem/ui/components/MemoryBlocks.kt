@@ -6,7 +6,7 @@ object MemoryBlocks {
 
     private val block = Regex("(?m)^[ \\t]*```$LANG[^\\n]*\\n[\\s\\S]*?^[ \\t]*```[ \\t]*$\\n?")
 
-    /** A reply without its memory blocks (what "Copy" puts on the clipboard). */
+    /** A reply without its memory blocks. */
     fun strip(text: String): String = if (!text.contains(LANG)) text else block.replace(text, "").replace(Regex("\\n{3,}"), "\n\n")
 
     data class Info(

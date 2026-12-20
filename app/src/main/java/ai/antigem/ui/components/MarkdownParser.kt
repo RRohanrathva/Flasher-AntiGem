@@ -5,6 +5,8 @@ import ai.antigem.domain.model.ToolCall
 import ai.antigem.i18n.L
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -412,11 +414,22 @@ private val THOUGHT_END_REGEX = Regex("<(?:!--\\s*)?/thought(?:\\s*--)?>", Regex
 private val ERROR_START_REGEX = Regex("<(?:!--\\s*)?error(?:[:\\s]+([a-zA-Z0-9_-]+))?(?:\\s*--)?>", RegexOption.IGNORE_CASE)
 private val ERROR_END_REGEX = Regex("<(?:!--\\s*)?/error(?:\\s*--)?>", RegexOption.IGNORE_CASE)
 private val TOOL_MARKER_REGEX = Regex("<!--\\s*tool_call:([a-zA-Z0-9_-]+)\\s*-->")
-private val UNIFIED_TOOL_REGEX = Regex("<tool_call\\s+name=[\"']?([a-zA-Z0-9_-]+)[\"']?\\s*>([\\s\\S]*?)</tool_call>", RegexOption.IGNORE_CASE)
+private const val UNIFIED_TOOL_OPEN = "<tool_call\\s+name=[\"']?([a-zA-Z0-9_-]+)[\"']?\\s*>"
+private val UNIFIED_TOOL_REGEX = Regex("$UNIFIED_TOOL_OPEN([\\s\\S]*?)</tool_call>", RegexOption.IGNORE_CASE)
 private val CHOICE_REGEX = Regex("<(ask_choices|user_choice)>([\\s\\S]*?)</(ask_choices|user_choice)>")
 private val EXEC_CMD_REGEX = Regex("<execute_command>([\\s\\S]*?)</execute_command>")
 private val WEB_SEARCH_REGEX = Regex("<web_search>([\\s\\S]*?)</web_search>")
 private val READ_URL_REGEX = Regex("<read_url>([\\s\\S]*?)</read_url>")
+private val REPLY_SECTION_TAGS = listOf(
+    THOUGHT_START_REGEX to THOUGHT_END_REGEX,
+    ERROR_START_REGEX to ERROR_END_REGEX,
+    Regex(UNIFIED_TOOL_OPEN, RegexOption.IGNORE_CASE) to Regex("</tool_call>", RegexOption.IGNORE_CASE),
+    Regex("<(ask_choices|user_choice)>") to Regex("</(ask_choices|user_choice)>")
+) + listOf("execute_command", "web_search", "read_url").map { tag ->
+    Regex("<$tag>") to Regex("</$tag>")
+}
+private val REPLY_LINE_BREAK_REGEX = Regex("\\r\\n|[\\r\\n]")
+private val REPLY_MEMORY_INFO_REGEX = Regex("[ \\t]*${MemoryBlocks.LANG}(?=\\s|\\z)", RegexOption.IGNORE_CASE)
 private val VIDEO_OPEN_TAG_REGEX = Regex("<video\\b[^>]*>", RegexOption.IGNORE_CASE)
 private val SOURCE_TAG_REGEX = Regex("<source\\b[^>]*>", RegexOption.IGNORE_CASE)
 private val HTML_SRC_ATTR_REGEX = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -484,6 +497,87 @@ private fun isClosingFence(line: String, openLen: Int): Boolean {
     val t = line.trimStart()
     val len = t.takeWhile { it == '`' }.length
     return len >= openLen && t.substring(len).isBlank()
+}
+
+/** The filtered length is available even when the text exceeds the clipboard limit. */
+internal data class AssistantReplyCopy(val text: String?, val length: Int)
+
+private fun replyMetadataEnd(raw: String, start: Int): Int? {
+    TOOL_MARKER_REGEX.matchAt(raw, start)?.let { return it.range.last + 1 }
+    for ((opening, closing) in REPLY_SECTION_TAGS) {
+        val tag = opening.matchAt(raw, start) ?: continue
+        // Search for the closing marker without matching or capturing the payload.
+        return closing.find(raw, tag.range.last + 1)?.range?.last?.plus(1) ?: raw.length
+    }
+    return null
+}
+
+/** Collects the reply's source Markdown while keeping at most [maxChars] characters. */
+internal suspend fun assistantReplyMarkdown(raw: String, maxChars: Int): AssistantReplyCopy {
+    val context = currentCoroutineContext()
+    if ('<' !in raw && !raw.contains(MemoryBlocks.LANG, ignoreCase = true)) {
+        return AssistantReplyCopy(raw.takeIf { it.length <= maxChars }, raw.length)
+    }
+
+    val text = StringBuilder()
+    var length = 0
+    var offset = 0
+    var lineEnd = 0
+    var nextLine = 0
+    var fence = 0
+    var memoryFence = false
+    var skipBlankLines = false
+    fun keepLine(end: Int) {
+        length += end - offset
+        if (length <= maxChars) text.append(raw, offset, end)
+    }
+
+    while (offset < raw.length) {
+        context.ensureActive()
+        if (offset >= nextLine) {
+            val lineBreak = REPLY_LINE_BREAK_REGEX.find(raw, offset)
+            lineEnd = lineBreak?.range?.first ?: raw.length
+            nextLine = lineBreak?.range?.last?.plus(1) ?: raw.length
+        }
+        val start = (offset until lineEnd).firstOrNull { !raw[it].isWhitespace() } ?: lineEnd
+        var fenceEnd = start
+        while (fenceEnd < lineEnd && raw[fenceEnd] == '`') fenceEnd++
+        val width = fenceEnd - start
+        if (fence > 0) {
+            if (!memoryFence) keepLine(nextLine)
+            if (width >= fence && (fenceEnd until lineEnd).all { raw[it].isWhitespace() }) {
+                fence = 0
+                memoryFence = false
+            }
+            offset = nextLine
+            continue
+        }
+
+        if (width >= 3) {
+            fence = width
+            memoryFence = REPLY_MEMORY_INFO_REGEX.matchAt(raw, fenceEnd) != null
+            if (memoryFence) {
+                skipBlankLines = true
+                offset = nextLine
+                continue
+            }
+        } else if (start < lineEnd && raw[start] == '<') {
+            val end = replyMetadataEnd(raw, start)
+            if (end != null) {
+                // Keep any reply text following the closing tag on the same line.
+                offset = end
+                skipBlankLines = true
+                continue
+            }
+        }
+
+        if (!skipBlankLines || start < lineEnd) {
+            keepLine(nextLine)
+            skipBlankLines = false
+        }
+        offset = nextLine
+    }
+    return AssistantReplyCopy(if (length <= maxChars) text.toString() else null, length)
 }
 
 /** True when [lines] leaves a fenced code block unclosed at the end (e.g. still streaming). */

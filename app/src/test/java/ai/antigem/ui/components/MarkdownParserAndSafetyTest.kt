@@ -1,10 +1,12 @@
 package ai.antigem.ui.components
 
+import ai.antigem.data.clipboard.SafeClipboard
 import ai.antigem.data.render.ChemNotation
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
 import ai.antigem.domain.model.ToolCall
 import ai.antigem.domain.model.ToolType
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -12,6 +14,22 @@ import java.nio.file.Files
 import java.util.Date
 
 class MarkdownParserAndSafetyTest {
+
+    @Test
+    fun replyCopyCountsVisibleTextAfterSkippingLargeAgentPayloads() = runBlocking {
+        val limit = SafeClipboard.MAX_CHARS
+        val payload = "x".repeat(limit + 1)
+        val metadata = "<!-- thought:250 -->\n$payload\n<!-- /thought -->\n" +
+            "<tool_call name=\"read_file\">$payload</tool_call>\n"
+        val markdown = "**Answer**\r\n\r\n```html\r\n  <!-- tool_call:example -->\r\n```"
+        val fitting = assistantReplyMarkdown(metadata + markdown, limit)
+        assertEquals(markdown, fitting.text)
+        assertEquals(markdown.length, fitting.length)
+
+        val oversized = assistantReplyMarkdown(metadata + payload, limit)
+        assertNull(oversized.text)
+        assertEquals(payload.length, oversized.length)
+    }
 
     @Test
     fun standaloneImagesAcceptBracketedPathsAndSeparateTitles() {

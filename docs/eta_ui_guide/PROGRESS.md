@@ -29,6 +29,14 @@
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
+### 2026-12-20 · Phase 4 follow-up · Copy reply text
+
+The Android chat copy action keeps the reply’s Markdown and code and omits embedded thinking, tool calls, structured errors and memory blocks. Eta copies the answer field directly. AntiGem uses the same marker and fence rules as its Markdown renderer to extract text from stored replies. [Mangi-11’s Eta ChatMessageItem.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/ChatMessageItem.kt#L895-L925) (GPLv3).
+
+Like Read Aloud, Copy prepares the reply on a background dispatcher. Copy counts only retained text against the existing 250,000-character clipboard limit and skips metadata payloads by reading their delimiters. Added source coverage for large hidden payloads and oversized visible replies.
+
+Source changes await a build and phone retest. Copy a reply with thinking, tool calls and fenced code, then paste it into an editor and compare the text and indentation.
+
 ### 2026-12-20 · Phase 5 follow-up · Codex queue steering
 
 The queued-row arrow sends one selected message to the active Codex turn. The optional Codex choice in Message queue settings also steers new composer sends. Queue is the default and existing rows continue to wait for normal delivery. The other agent backends offer Stop and send when they expose an interruptible reply. Codex binds each steering attempt to the current thread and turn, keeps a message queued if the target changes before delivery, and retains unconfirmed messages for review.
