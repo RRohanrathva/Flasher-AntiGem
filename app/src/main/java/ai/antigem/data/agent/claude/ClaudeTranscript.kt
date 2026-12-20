@@ -269,7 +269,7 @@ class ClaudeTranscript {
                 if ((data["error"] as? JsonPrimitive)?.contentOrNull == "authentication_failed" && !isCustomProvider()) needsLogin = true
                 onAssistant(decode(data) ?: return type)
             }
-            "user" -> onUser(decode(data) ?: return type, live = true)
+            "antigem_prompt", "user" -> onUser(decode(data) ?: return type, live = true, preview = data["antigem_full_size"] != null)
             "result" -> onResult(decode(data) ?: return type)
             "system" -> onSystem(decode(data) ?: return type)
             "control_request" -> onControlRequest(decode(data) ?: return type)
@@ -284,17 +284,8 @@ class ClaudeTranscript {
 
     /** Applies one transcript entry from `/history`. */
     fun applyHistory(entry: JsonObject) {
-        // the bridge cut this line's big tool results to previews (see applyFullResult)
-        previewLine = entry["antigem_full_size"] != null
-        try {
-            applyEntry(entry)
-        } finally {
-            previewLine = false
-        }
+        applyEntry(entry)
     }
-
-    /** The history line being applied carries previews of its tool results. */
-    private var previewLine = false
 
     /**
      * [entry] is a tool result line in full, read when a card whose result came as a preview was opened: its tools'
@@ -312,7 +303,7 @@ class ClaudeTranscript {
     private fun applyEntry(entry: JsonObject) {
         when (entry["type"]?.jsonPrimitive?.contentOrNull) {
             "assistant" -> onAssistant(decode(entry) ?: return)
-            "user" -> onUser(decode(entry) ?: return, live = false)
+            "user" -> onUser(decode(entry) ?: return, live = false, preview = entry["antigem_full_size"] != null)
             "system" -> {
                 val sys = decode<ClaudeSystemEvent>(entry) ?: return
                 when (sys.subtype) {
@@ -327,20 +318,81 @@ class ClaudeTranscript {
         entry["uuid"]?.jsonPrimitive?.contentOrNull?.let { lastEventUuid = it }
     }
 
-    /** History is complete: nothing is streaming. */
-    fun finishHistory() {
+    /**
+     * Merge after applying the page, while its last assistant and block keys
+     * are still available. Disk and stdout may overlap by any number of rows.
+     * Never replay a result through the backend's notification/queue callbacks.
+     */
+    fun restoreTurn(state: BridgeSessionState) {
+        val live = state.turn
+        if (live == null) {
+            if (state.live && state.busy && state.process_id != null) {
+                finishHistoryExcept(activeTurn ?: beginAssistantTurn())
+            } else finishHistory()
+            return
+        }
+        live.previous?.let { restoreTurn(state.copy(turn = it)) }
+        live.prompt?.let { prompt ->
+            if (prompt["uuid"]?.jsonPrimitive?.contentOrNull !in seenUuids) applyHistory(prompt)
+        }
+        val running = state.live && live.state != "finished"
+        val tail = activeTurn ?: if (running || live.recent.isNotEmpty() || live.partial != null ||
+            live.result != null) beginAssistantTurn() else null
+        finishHistoryExcept(tail)
+        live.recent.forEach { applyLive(it) }
+        currentStreamMessageId = live.message_id
+        live.partial?.let { block ->
+            currentStreamMessageId = block.message_id
+            val turn = activeTurn ?: beginAssistantTurn()
+            // The next canonical assistant row replaces this same streamed
+            // block, even if earlier blocks have fallen out of the record.
+            val key = blockKey(block.message_id, block.index)
+            if (key !in turn.partByKey) {
+                turn.blockCounts[block.message_id] = maxOf(block.index, turn.blockCounts[block.message_id] ?: 0)
+                val part = when (block.type) {
+                    "text" -> Part.Text(StringBuilder(block.text))
+                    "thinking" -> Part.Thinking(StringBuilder(block.text), !block.stopped)
+                    "tool_use" -> block.id?.let {
+                        ensureTool(it, block.name ?: "tool", null, turn)
+                        Part.Tool(it)
+                    }
+                    else -> null
+                }
+                if (part != null) {
+                    turn.partByKey[key] = part
+                    turn.parts.add(part)
+                    touch(turn)
+                }
+            }
+        }
+        if (running) {
+            live.waiting.forEach { request ->
+                val id = (request["request"] as? JsonObject)?.get("tool_use_id")?.jsonPrimitive?.contentOrNull
+                // The transcript can already include the answer's tool result.
+                if (id != null && (tools[id] == null || tools[id]?.status == "RUNNING")) applyLive(request)
+            }
+        } else {
+            live.result?.let { applyLive(it) }
+            finishHistory()
+        }
+    }
+
+    fun finishHistory() = finishHistoryExcept(null)
+
+    private fun finishHistoryExcept(current: AssistantTurn?) {
         turns.filterIsInstance<AssistantTurn>().forEach {
-            if (it.isStreaming) {
+            if (it !== current && it.isStreaming) {
                 it.isStreaming = false
                 touch(it)
             }
         }
-        tools.values.filter { it.status == "RUNNING" || it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
+        tools.values.filter { it.turn !== current &&
+            (it.status == "RUNNING" || it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE") }
             .forEach {
                 it.status = "TERMINATED"
                 touch(it.turn)
             }
-        activeTurn = null
+        activeTurn = current
     }
 
     private fun onStreamEvent(e: ClaudeStreamEvent) {
@@ -378,7 +430,10 @@ class ClaudeTranscript {
             }
             "content_block_delta" -> {
                 val turn = activeTurn ?: return
-                val part = turn.partByKey[blockKey(currentStreamMessageId, ev.index ?: return)] ?: return
+                val index = ev.index ?: return
+                // A flushed canonical row can precede its last stdout deltas.
+                if (index < (turn.blockCounts[currentStreamMessageId ?: "msg"] ?: 0)) return
+                val part = turn.partByKey[blockKey(currentStreamMessageId, index)] ?: return
                 val delta = ev.delta ?: return
                 when {
                     part is Part.Text && delta.type == "text_delta" -> part.text.append(delta.text.orEmpty())
@@ -470,7 +525,7 @@ class ClaudeTranscript {
         touch(turn)
     }
 
-    private fun onUser(e: ClaudeUserEvent, live: Boolean) {
+    private fun onUser(e: ClaudeUserEvent, live: Boolean, preview: Boolean) {
         if (e.parent_tool_use_id != null || (e.isSidechain && !acceptSidechain)) return
         if (e.uuid != null && e.uuid in seenUuids) return
         e.uuid?.let { seenUuids.add(it) }
@@ -494,7 +549,7 @@ class ClaudeTranscript {
             val structured = e.tool_use_result ?: e.toolUseResult
             for (r in toolResults) applyToolResult(
                 r, if (toolResults.size == 1) structured else null,
-                parseTime(e.timestamp), (e.permissionDecision as? JsonObject)?.takeIf { toolResults.size == 1 }
+                parseTime(e.timestamp), (e.permissionDecision as? JsonObject)?.takeIf { toolResults.size == 1 }, preview
             )
             e.uuid?.let { lastEventUuid = it }
             return
@@ -563,6 +618,16 @@ class ClaudeTranscript {
             // a reply continued after its first result (see resumeOrBeginTurn) adds its own result to the turn's
             r.usage?.toTokenUsage(r.duration_ms, turnCost)?.let { u -> turn.resultUsage = turn.resultUsage?.let { plusUsage(it, u) } ?: u }
             val interrupted = r.terminal_reason?.startsWith("aborted") == true
+            if (!r.is_error && !interrupted && !r.result.isNullOrBlank()) {
+                // A result may be the only copy of the final text before the transcript flushes.
+                val last = turn.parts.lastOrNull() as? Part.Text
+                if (last == null) {
+                    turn.parts.add(Part.Text(StringBuilder(r.result)))
+                } else if (r.result.length > last.text.length && r.result.startsWith(last.text)) {
+                    last.text.setLength(0)
+                    last.text.append(r.result)
+                }
+            }
             if (r.is_error && !interrupted) {
                 val msg = r.errors.joinToString("\n").ifBlank { r.result.orEmpty() }.ifBlank { r.subtype }
                 val custom = isCustomProvider()
@@ -736,7 +801,7 @@ class ClaudeTranscript {
         return ToolState(id, name, input, stepCounter++, turn).also { tools[id] = it }
     }
 
-    private fun applyToolResult(r: ClaudeContentBlock, structured: JsonElement?, at: Long? = null, permission: JsonObject? = null) {
+    private fun applyToolResult(r: ClaudeContentBlock, structured: JsonElement?, at: Long?, permission: JsonObject?, preview: Boolean) {
         val id = r.tool_use_id ?: return
         val tool = tools[id] ?: return
         // pictures in the result are shown on the card: no "[image]" line for them in the text
@@ -757,8 +822,10 @@ class ClaudeTranscript {
         }
         // a call your mode or settings simply allowed says nothing new on every card: only the other answers show
         permission?.takeUnless { isRoutinePermission(it) }?.let { tool.permission = permissionText(it) }
-        tool.output = toolOutput(tool, text, structured)
-        tool.detailPending = previewLine
+        // A compact preview may omit structuredPatch. Do not reconstruct a
+        // whole Write diff from its input just to render a closed card.
+        tool.output = if (preview && structured == null) text else toolOutput(tool, text, structured)
+        tool.detailPending = preview
         if (tool.name == "Read" && !isError && tool.images.isEmpty()) readLines(tool, structured as? JsonObject)
         // the output is made: keep only the small fields the card still shows (a Write's whole file, an Edit's old and
         // new text are not kept for the rest of the chat)

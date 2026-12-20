@@ -40,7 +40,43 @@ data class BridgeSessionState(
     val pending_turns: Int = 0,
     val buffer_start_seq: Long = 0,
     val next_seq: Long = 0,
-    val history_offset: Long = 0
+    val history_offset: Long = 0,
+    // Present on bridges that can resume after a history snapshot, even at sequence zero.
+    val process_id: String? = null,
+    val turn: ClaudeLiveTurn? = null
+)
+
+/** [since] is the first unapplied frame. A fresh bridge may reuse every sequence number. */
+internal fun BridgeSessionState.canResume(processId: String?, wasLive: Boolean, since: Long): Boolean {
+    if (processId != null && (process_id != processId || live != wasLive)) return false
+    return since < 0 || since in buffer_start_seq..next_seq
+}
+
+@Serializable
+data class ClaudeLiveTurn(
+    val state: String,
+    val prompt: JsonObject? = null,
+    val recent: List<JsonObject> = emptyList(),
+    val message_id: String? = null,
+    val partial: ClaudePartialBlock? = null,
+    val waiting: List<JsonObject> = emptyList(),
+    val result: JsonObject? = null,
+    val queued: List<ClaudeQueuedPrompt> = emptyList(),
+    val previous: ClaudeLiveTurn? = null
+)
+
+@Serializable
+data class ClaudeQueuedPrompt(val uuid: String)
+
+@Serializable
+data class ClaudePartialBlock(
+    val message_id: String,
+    val index: Int,
+    val type: String,
+    val text: String,
+    val id: String? = null,
+    val name: String? = null,
+    val stopped: Boolean = false
 )
 
 @Serializable

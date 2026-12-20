@@ -270,15 +270,7 @@ func (m *Manager) AnswerAttention(a attention.Answer) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Write(line); err != nil {
-		return err
-	}
-	cancel, _ := json.Marshal(map[string]string{"type": "control_cancel_request", "request_id": a.ItemID})
-	s.mu.Lock()
-	gen := s.generation
-	s.mu.Unlock()
-	s.appendLine(cancel, gen)
-	return nil
+	return s.Write(line)
 }
 
 // claudeStep words a tool call as a step: its kind and the thing it works on.

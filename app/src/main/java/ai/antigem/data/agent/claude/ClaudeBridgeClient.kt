@@ -8,7 +8,7 @@ import ai.antigem.data.remote.McpDeviceId
 import ai.antigem.i18n.L
 import ai.antigem.ui.chat.ChatPerf
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.Flow
@@ -84,9 +84,10 @@ class ClaudeBridgeClient(
 
     /**
      * A chat's transcript. [full]: everything written so far, also while its process is live (for reading a chat
-     * without attaching to it); otherwise a live process' part is left to the session's event stream.
+     * without attaching to it). [liveTurn] requests a page plus the current turn at state.next_seq.
+     * Older bridges ignore it and leave the live process to WebSocket replay.
      */
-    suspend fun history(sessionId: String, full: Boolean = false, tailBytes: Long = 0, previews: Boolean = false, beforeOff: Long = -1): Result<ClaudeHistoryResponse> {
+    suspend fun history(sessionId: String, full: Boolean = false, tailBytes: Long = 0, previews: Boolean = false, beforeOff: Long = -1, liveTurn: Boolean = false): Result<ClaudeHistoryResponse> {
         if (full && tailBytes > 0 && previews) {
             val path = subagentParents[sessionId]?.let { parent ->
                 "/sessions/$parent/subagents/${sessionId.removePrefix("agent-")}/history"
@@ -106,13 +107,14 @@ class ClaudeBridgeClient(
         // tailBytes: only the newest whole turns whose lines take about that much (a long chat opens on its newest part)
         return streamed("/sessions/$sessionId/history?media=refs" + (if (full) "&full=1" else "") + (if (tailBytes > 0) "&tail_bytes=$tailBytes" else "") +
             (if (beforeOff >= 0) "&before_off=$beforeOff" else "") +
+            (if (liveTurn) "&live_turn=1" else "") +
             // previews: big tool results cut (read whole with toolResult when a card is opened)
             (if (previews) "&preview=1" else ""), bounded = tailBytes > 0)
     }
 
     /** The transcript line holding tool call [toolUseId]'s result, in full (its page carried a preview). */
     suspend fun toolResult(sessionId: String, toolUseId: String): Result<JsonObject> =
-        get<ClaudeToolResultResponse>("/sessions/$sessionId/tool-result?media=refs&tool_use_id=" + java.net.URLEncoder.encode(toolUseId, "UTF-8"))
+        streamed<ClaudeToolResultResponse>("/sessions/$sessionId/tool-result?media=refs&tool_use_id=" + java.net.URLEncoder.encode(toolUseId, "UTF-8"), bounded = true)
             .mapCatching { r -> r.entry?.takeIf { r.success } ?: error(r.error ?: "no tool result") }
 
     /**
@@ -378,11 +380,12 @@ class ClaudeBridgeClient(
      * Attaches to a session's WebSocket. Frames with `seq >= since` still in the bridge buffer are replayed first
      * (`since = -1`: no replay). Spawn options apply when the bridge starts the process for the first message.
      */
-    fun connect(sessionId: String, since: Long, spawn: BridgeConfigFrame): Flow<ClaudeSocketEvent> = callbackFlow {
+    fun connect(sessionId: String, since: Long, spawn: BridgeConfigFrame, previews: Boolean = false): Flow<ClaudeSocketEvent> = callbackFlow {
         val httpUrl = url("/session").toHttpUrl().newBuilder()
             .addQueryParameter("id", sessionId)
             .addQueryParameter("since", since.toString())
             .apply {
+                if (previews) addQueryParameter("preview", "1")
                 spawn.cwd?.let { addQueryParameter("cwd", it) }
                 spawn.model?.let { addQueryParameter("model", it) }
                 spawn.permission_mode?.let { addQueryParameter("permission_mode", it) }
@@ -395,28 +398,30 @@ class ClaudeBridgeClient(
         val request = Request.Builder().url(httpUrl.toString().replaceFirst("http", "ws")).build()
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                trySend(ClaudeSocketEvent.Opened(ClaudeSocket(webSocket)))
+                trySendBlocking(ClaudeSocketEvent.Opened(ClaudeSocket(webSocket)))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching { ClaudeJson.decodeFromString<BridgeFrame>(text) }
-                    .onSuccess { trySend(ClaudeSocketEvent.Frame(it)) }
+                    .onSuccess { trySendBlocking(ClaudeSocketEvent.Frame(it)) }
+                    .onFailure { webSocket.cancel(); close() }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                trySend(ClaudeSocketEvent.Closed(null))
+                trySendBlocking(ClaudeSocketEvent.Closed(null))
                 close()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                trySend(ClaudeSocketEvent.Closed(t.message ?: "connection failed"))
+                trySendBlocking(ClaudeSocketEvent.Closed(t.message ?: "connection failed"))
                 close()
             }
         }
         val ws = bridge.wsClient.newWebSocket(request, listener)
         awaitClose { ws.close(1000, null) }
-        // never drop a frame: a lost `result` would leave the turn running forever
-    }.buffer(Channel.UNLIMITED)
+        // Backpressure the OkHttp reader. At most one decoded update waits for
+        // the worker, including during replay. Cancellation releases the sender.
+    }.buffer(0)
 }
 
 /**
