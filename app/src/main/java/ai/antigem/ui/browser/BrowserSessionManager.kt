@@ -27,10 +27,13 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.*
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ai.antigem.data.media.YouTubeMediaSessionManager
 import ai.antigem.ui.browser.mcp.BrowserAgentIndicator
 import ai.antigem.ui.browser.mcp.BrowserAgentLock
 import ai.antigem.ui.browser.mcp.BrowserCdp
@@ -296,6 +299,582 @@ class BrowserSessionManager private constructor() {
         private const val DEFAULT_TIMEOUT_MS = 15000L
         private const val PREFS_BROWSER = "antigem_browser_prefs"
         private const val KEY_FILE_UPLOAD_ENABLED = "file_upload_enabled"
+
+        /** Media hosts kept visible in Chromium immediately so buffering/background transitions never pause. */
+        internal fun isMediaKeepAliveUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
+            return host == "youtube.com" ||
+                host.endsWith(".youtube.com") ||
+                host == "youtu.be" ||
+                host == "soundcloud.com" ||
+                host.endsWith(".soundcloud.com") ||
+                host == "spotify.com" ||
+                host.endsWith(".spotify.com") ||
+                host == "twitch.tv" ||
+                host.endsWith(".twitch.tv") ||
+                host == "vimeo.com" ||
+                host.endsWith(".vimeo.com")
+        }
+
+        /**
+         * Document-start script that prevents sites (YouTube, YouTube Music, etc.) from pausing media
+         * when minimized or screen-off, bridges HTML5 <video>/<audio> & navigator.mediaSession state
+         * to Android's MediaSession/Notification, and implements Play/Pause/Next/Previous/Seek controls.
+         * Exits immediately on Google Sign-In pages and subframes.
+         */
+        private val backgroundMediaScript: String = """
+        (function() {
+          try {
+            var host = (window.location && window.location.hostname || '').toLowerCase();
+            if (host === 'accounts.youtube.com' || host === 'myaccount.google.com' || /^accounts\.google\.[a-z.]+$/.test(host)) {
+              return;
+            }
+            if (window.top !== window) return;
+            if (window.__antiGemMediaInjected) return;
+            window.__antiGemMediaInjected = true;
+
+            // 1. Keep Page Visibility API reporting 'visible' so YouTube does not auto-pause on minimize / screen-off
+            try {
+              var defineVisible = function(target) {
+                if (!target) return;
+                try { Object.defineProperty(target, 'hidden', { get: function() { return false; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'visibilityState', { get: function() { return 'visible'; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'webkitHidden', { get: function() { return false; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'webkitVisibilityState', { get: function() { return 'visible'; }, configurable: true }); } catch(e) {}
+              };
+              defineVisible(Document.prototype);
+              defineVisible(document);
+            } catch(e) {}
+
+            var isYouTubeHost = host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
+            var activeEl = null;
+            var autoResumeUntil = 0;
+
+            ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'pagehide', 'freeze'].forEach(function(evt) {
+              window.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+              document.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+            });
+            // Only suppress window-level blur (never form input blur/focusout) when on YouTube or media is active
+            window.addEventListener('blur', function(e) {
+              if (e.target === window && (isYouTubeHost || activeEl)) {
+                e.stopImmediatePropagation();
+              }
+            }, true);
+
+            // 2. Capture native navigator.mediaSession handlers (play/pause/nexttrack/previoustrack/seekto) & metadata
+            var msHandlers = {};
+            var msMeta = { title: '', artist: '', artwork: '' };
+            var lastMetaHash = '';
+
+            function extractArtwork(artwork) {
+              if (!artwork || !artwork.length) return '';
+              var best = '';
+              var bestScore = -1;
+              for (var i = 0; i < artwork.length; i++) {
+                var item = artwork[i];
+                if (!item || !item.src) continue;
+                var score = 0;
+                if (item.sizes) {
+                  var parts = String(item.sizes).split(/[xX]/);
+                  var w = parseInt(parts[0], 10);
+                  if (!isNaN(w)) score = w;
+                }
+                if (score >= bestScore) {
+                  bestScore = score;
+                  best = item.src;
+                }
+              }
+              return best;
+            }
+
+            try {
+              if (typeof MediaSession !== 'undefined' && MediaSession.prototype) {
+                var origSetAction = MediaSession.prototype.setActionHandler;
+                if (typeof origSetAction === 'function') {
+                  MediaSession.prototype.setActionHandler = function(action, handler) {
+                    if (action) msHandlers[action] = handler || null;
+                    return origSetAction.apply(this, arguments);
+                  };
+                }
+                var metaDesc = Object.getOwnPropertyDescriptor(MediaSession.prototype, 'metadata');
+                if (metaDesc && metaDesc.set && metaDesc.configurable !== false) {
+                  Object.defineProperty(MediaSession.prototype, 'metadata', {
+                    get: function() { return metaDesc.get ? metaDesc.get.call(this) : undefined; },
+                    set: function(val) {
+                      try {
+                        if (val) {
+                          msMeta.title = val.title || '';
+                          msMeta.artist = val.artist || '';
+                          msMeta.artwork = extractArtwork(val.artwork);
+                        } else {
+                          msMeta.title = '';
+                          msMeta.artist = '';
+                          msMeta.artwork = '';
+                        }
+                        if (activeEl) {
+                          scheduleMetadataSync(activeEl);
+                        }
+                      } catch(e) {}
+                      return metaDesc.set.call(this, val);
+                    },
+                    configurable: true
+                  });
+                }
+              }
+            } catch(e) {}
+
+            // 3. Track visited YouTube watch/shorts URLs so Previous works even outside playlists
+            var watchHistory = [];
+            var watchIdx = -1;
+
+            function extractVideoId(u) {
+              if (!u) return '';
+              var m = String(u).match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})/);
+              return m ? m[1] : '';
+            }
+
+            function recordWatchUrl(u) {
+              var id = extractVideoId(u);
+              if (!id) return;
+              if (watchIdx >= 0 && watchHistory[watchIdx] && watchHistory[watchIdx].id === id) {
+                watchHistory[watchIdx].url = u;
+                return;
+              }
+              if (watchIdx >= 0 && watchIdx < watchHistory.length - 1) {
+                if (watchHistory[watchIdx + 1] && watchHistory[watchIdx + 1].id === id) {
+                  watchIdx++;
+                  watchHistory[watchIdx].url = u;
+                  return;
+                }
+                watchHistory = watchHistory.slice(0, watchIdx + 1);
+              }
+              if (watchIdx > 0 && watchHistory[watchIdx - 1] && watchHistory[watchIdx - 1].id === id) {
+                watchIdx--;
+                watchHistory[watchIdx].url = u;
+                return;
+              }
+              watchHistory.push({ id: id, url: u });
+              if (watchHistory.length > 50) watchHistory.shift();
+              watchIdx = watchHistory.length - 1;
+            }
+
+            function getMoviePlayer() {
+              try {
+                var mp = document.getElementById('movie_player');
+                if (mp) return mp;
+              } catch(e) {}
+              return null;
+            }
+
+            function isMediaElement(el) {
+              return el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
+            }
+
+            function getActiveMedia() {
+              if (activeEl && activeEl.isConnected && (activeEl.currentSrc || activeEl.src || activeEl.readyState > 0)) {
+                return activeEl;
+              }
+              var ytMain = document.querySelector('#movie_player video.html5-main-video, #movie_player video');
+              if (ytMain && (ytMain.currentSrc || ytMain.src || ytMain.readyState > 0)) return ytMain;
+              var all = document.querySelectorAll('video, audio');
+              var fallback = null;
+              for (var i = 0; i < all.length; i++) {
+                var m = all[i];
+                if (!m.paused && !m.ended && !m.muted && m.volume > 0) return m;
+                if (!fallback && (m.currentSrc || m.src || m.readyState > 0)) fallback = m;
+              }
+              return fallback || activeEl || ytMain || (all.length ? all[0] : null);
+            }
+
+            function readMeta(el) {
+              var title = msMeta.title || '';
+              var artist = msMeta.artist || '';
+              var artwork = msMeta.artwork || '';
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.getVideoData === 'function') {
+                  var vd = mp.getVideoData();
+                  if (vd) {
+                    if (!title && vd.title) title = vd.title;
+                    if (!artist && vd.author) artist = vd.author;
+                  }
+                }
+              } catch(e) {}
+              if (!title) title = document.title || '';
+              if (!artwork && el && el.poster) artwork = el.poster;
+              if (!artwork) {
+                var og = document.querySelector('meta[property="og:image"]');
+                if (og && og.content) artwork = og.content;
+              }
+              return { title: title, artist: artist, artwork: artwork };
+            }
+
+            function getTimes(el) {
+              var dur = (el && el.duration && isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration * 1000) : 0;
+              var cur = (el && el.currentTime && isFinite(el.currentTime) && el.currentTime >= 0) ? Math.round(el.currentTime * 1000) : 0;
+              return { cur: cur, dur: dur };
+            }
+
+            function reportState(el, state) {
+              if (!window.AndroidBrowserMedia) return;
+              var url = window.location.href || '';
+              recordWatchUrl(url);
+              var meta = readMeta(el);
+              var t = getTimes(el);
+              lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+              try {
+                window.AndroidBrowserMedia.onMediaState(state, meta.title, meta.artist, meta.artwork, url, t.cur, t.dur);
+              } catch(e) {}
+            }
+
+            var metaSyncTimer = null;
+            function scheduleMetadataSync(el) {
+              if (metaSyncTimer) clearTimeout(metaSyncTimer);
+              metaSyncTimer = setTimeout(function() {
+                metaSyncTimer = null;
+                if (!window.AndroidBrowserMedia) return;
+                var m = el || getActiveMedia();
+                if (!m) return;
+                var url = window.location.href || '';
+                recordWatchUrl(url);
+                var meta = readMeta(m);
+                var t = getTimes(m);
+                lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+                try {
+                  window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
+                } catch(e) {}
+              }, 250);
+            }
+
+            function isIgnoredClip(el) {
+              if (!el) return true;
+              if (el === activeEl) return false;
+              if (el.muted || el.volume === 0) return true;
+              if (el.tagName === 'AUDIO' && isFinite(el.duration) && el.duration > 0 && el.duration < 1.5) return true;
+              return false;
+            }
+
+            function hasOtherPlaying(exceptEl) {
+              var all = document.querySelectorAll('video, audio');
+              for (var i = 0; i < all.length; i++) {
+                var m = all[i];
+                if (m !== exceptEl && !m.paused && !m.ended && !m.muted && m.volume > 0 && m.currentTime > 0) {
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            document.addEventListener('play', function(e) {
+              if (!isMediaElement(e.target) || isIgnoredClip(e.target)) return;
+              activeEl = e.target;
+              reportState(e.target, 1);
+            }, true);
+
+            document.addEventListener('playing', function(e) {
+              if (!isMediaElement(e.target) || isIgnoredClip(e.target)) return;
+              activeEl = e.target;
+              reportState(e.target, 1);
+            }, true);
+
+            document.addEventListener('volumechange', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (!el.paused && !el.ended && !el.muted && el.volume > 0 && el !== activeEl) {
+                if (el.tagName === 'AUDIO' && isFinite(el.duration) && el.duration > 0 && el.duration < 1.5) return;
+                activeEl = el;
+                reportState(el, 1);
+              }
+            }, true);
+
+            document.addEventListener('pause', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (activeEl && el !== activeEl && hasOtherPlaying(el)) return;
+              if (el !== activeEl && isIgnoredClip(el)) return;
+              if (Date.now() < autoResumeUntil && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+                return;
+              }
+              if (!hasOtherPlaying(el)) {
+                activeEl = el;
+                reportState(el, 2);
+              }
+            }, true);
+
+            document.addEventListener('ended', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el) || (activeEl && el !== activeEl)) return;
+              reportState(el, 0);
+            }, true);
+
+            document.addEventListener('loadedmetadata', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (Date.now() < autoResumeUntil && el.paused && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+              }
+              if (el === activeEl) scheduleMetadataSync(el);
+            }, true);
+
+            document.addEventListener('canplay', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (Date.now() < autoResumeUntil && el.paused && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+              }
+            }, true);
+
+            document.addEventListener('durationchange', function(e) {
+              if (e.target === activeEl) scheduleMetadataSync(e.target);
+            }, true);
+
+            document.addEventListener('seeked', function(e) {
+              if (e.target === activeEl) {
+                reportState(e.target, e.target.paused ? 2 : 1);
+              }
+            }, true);
+
+            var lastTimeReportAt = 0;
+            document.addEventListener('timeupdate', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el) || el.paused) return;
+              if (el !== activeEl) {
+                if (isIgnoredClip(el)) return;
+                activeEl = el;
+                reportState(el, 1);
+                return;
+              }
+              // Keep YouTube's idle timer ("Continue watching?") fresh during long background music sessions
+              try { if (typeof window._lact === 'number') window._lact = Date.now(); } catch(err) {}
+              var now = Date.now();
+              var url = window.location.href || '';
+              var meta = readMeta(el);
+              var hash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+              if (hash !== lastMetaHash || now - lastTimeReportAt >= 1200) {
+                lastTimeReportAt = now;
+                lastMetaHash = hash;
+                recordWatchUrl(url);
+                var t = getTimes(el);
+                if (window.AndroidBrowserMedia) {
+                  try {
+                    window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
+                  } catch(err) {}
+                }
+              }
+            }, true);
+
+            // 4. Unified Media Control API invoked from Android Notification & Lock Screen (Play, Pause, Next, Previous, Seek)
+            function clickIfEnabled(selectors) {
+              for (var i = 0; i < selectors.length; i++) {
+                var nodes = document.querySelectorAll(selectors[i]);
+                for (var j = 0; j < nodes.length; j++) {
+                  var btn = nodes[j];
+                  if (!btn || btn.disabled) continue;
+                  if (btn.getAttribute('aria-disabled') === 'true') continue;
+                  var style = window.getComputedStyle ? window.getComputedStyle(btn) : null;
+                  if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                  if (btn.tagName === 'A' && !btn.getAttribute('href')) continue;
+                  btn.click();
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            function clickUpNextVideo() {
+              var currentId = extractVideoId(window.location.href);
+              var selectors = [
+                'ytm-compact-autoplay-renderer a[href*="/watch?v="]',
+                'ytm-video-with-context-renderer a[href*="/watch?v="]',
+                'a.compact-media-item-image[href*="/watch?v="]',
+                'ytd-compact-video-renderer a#thumbnail[href*="/watch?v="]',
+                'ytd-playlist-panel-video-renderer[selected] + ytd-playlist-panel-video-renderer a[href*="/watch?v="]',
+                'a[href*="/watch?v="]'
+              ];
+              for (var i = 0; i < selectors.length; i++) {
+                var links = document.querySelectorAll(selectors[i]);
+                for (var j = 0; j < links.length; j++) {
+                  var a = links[j];
+                  var href = a.getAttribute('href') || '';
+                  var id = extractVideoId(href);
+                  if (id && id !== currentId) {
+                    a.click();
+                    return true;
+                  }
+                }
+              }
+              return false;
+            }
+
+            function fallbackNext() {
+              var path = window.location.pathname || '';
+              if (path.indexOf('/shorts/') === 0) {
+                if (clickIfEnabled(['#navigation-button-down button', 'button[aria-label*="Next" i]'])) return true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+                return true;
+              }
+              if (clickIfEnabled([
+                'tp-yt-paper-icon-button.next-button',
+                '.ytmusic-player-bar .next-button',
+                'a.ytp-next-button',
+                '.ytp-next-button',
+                '#player-control-overlay button[aria-label*="Next" i]',
+                '#movie_player button[aria-label*="Next" i]',
+                'button[aria-label*="Next video" i]',
+                'button[aria-label*="Next song" i]',
+                'button[aria-label*="Next track" i]'
+              ])) return true;
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.nextVideo === 'function') {
+                  var pl = typeof mp.getPlaylist === 'function' ? mp.getPlaylist() : null;
+                  if (pl && pl.length > 1) {
+                    mp.nextVideo();
+                    return true;
+                  }
+                }
+              } catch(e) {}
+              if (isYouTubeHost && clickUpNextVideo()) return true;
+              if (watchIdx >= 0 && watchIdx < watchHistory.length - 1) {
+                watchIdx++;
+                window.location.href = watchHistory[watchIdx].url;
+                return true;
+              }
+              return false;
+            }
+
+            function fallbackPrevious() {
+              var path = window.location.pathname || '';
+              if (path.indexOf('/shorts/') === 0) {
+                if (clickIfEnabled(['#navigation-button-up button', 'button[aria-label*="Previous" i]'])) return true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true }));
+                return true;
+              }
+              if (clickIfEnabled([
+                'tp-yt-paper-icon-button.previous-button',
+                '.ytmusic-player-bar .previous-button',
+                'a.ytp-prev-button',
+                '.ytp-prev-button',
+                '#player-control-overlay button[aria-label*="Previous" i]',
+                '#movie_player button[aria-label*="Previous" i]',
+                'button[aria-label*="Previous video" i]',
+                'button[aria-label*="Previous song" i]',
+                'button[aria-label*="Previous track" i]'
+              ])) return true;
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.previousVideo === 'function') {
+                  var idx = typeof mp.getPlaylistIndex === 'function' ? mp.getPlaylistIndex() : -1;
+                  if (idx > 0) {
+                    mp.previousVideo();
+                    return true;
+                  }
+                }
+              } catch(e) {}
+              if (watchIdx > 0 && watchHistory[watchIdx - 1]) {
+                watchIdx--;
+                window.location.href = watchHistory[watchIdx].url;
+                return true;
+              }
+              var el = getActiveMedia();
+              if (el) {
+                try {
+                  el.currentTime = 0;
+                  var p = el.play();
+                  if (p && p.catch) p.catch(function(){});
+                  return true;
+                } catch(e) {}
+              }
+              return false;
+            }
+
+            window.__antiGemMediaControl = function(action, arg) {
+              try {
+                var el = getActiveMedia();
+                var mp = getMoviePlayer();
+                if (action === 'play') {
+                  autoResumeUntil = Date.now() + 5000;
+                  if (el && el.ended) el.currentTime = 0;
+                  if (mp && typeof mp.playVideo === 'function') {
+                    try { mp.playVideo(); } catch(e) {}
+                  } else if (typeof msHandlers.play === 'function') {
+                    try { msHandlers.play({ action: 'play' }); } catch(e) {}
+                  }
+                  if (el && el.paused) {
+                    try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(e) {}
+                  }
+                } else if (action === 'pause') {
+                  autoResumeUntil = 0;
+                  if (mp && typeof mp.pauseVideo === 'function') {
+                    try { mp.pauseVideo(); } catch(e) {}
+                  } else if (typeof msHandlers.pause === 'function') {
+                    try { msHandlers.pause({ action: 'pause' }); } catch(e) {}
+                  }
+                  var all = document.querySelectorAll('video, audio');
+                  for (var i = 0; i < all.length; i++) {
+                    if (!all[i].paused) {
+                      try { all[i].pause(); } catch(e) {}
+                    }
+                  }
+                } else if (action === 'next') {
+                  autoResumeUntil = Date.now() + 8000;
+                  var beforeUrl = window.location.href;
+                  var beforeSrc = el ? (el.currentSrc || el.src || '') : '';
+                  if (typeof msHandlers.nexttrack === 'function') {
+                    try { msHandlers.nexttrack({ action: 'nexttrack' }); } catch(e) {}
+                    setTimeout(function() {
+                      var curEl = getActiveMedia();
+                      var afterSrc = curEl ? (curEl.currentSrc || curEl.src || '') : '';
+                      if (window.location.href === beforeUrl && afterSrc === beforeSrc) {
+                        fallbackNext();
+                      }
+                    }, 350);
+                  } else {
+                    fallbackNext();
+                  }
+                } else if (action === 'previous') {
+                  autoResumeUntil = Date.now() + 8000;
+                  var beforeUrlP = window.location.href;
+                  var beforeSrcP = el ? (el.currentSrc || el.src || '') : '';
+                  var beforeTimeP = el ? el.currentTime : 0;
+                  if (typeof msHandlers.previoustrack === 'function') {
+                    try { msHandlers.previoustrack({ action: 'previoustrack' }); } catch(e) {}
+                    setTimeout(function() {
+                      var curEl = getActiveMedia();
+                      var afterSrc = curEl ? (curEl.currentSrc || curEl.src || '') : '';
+                      var afterTime = curEl ? curEl.currentTime : 0;
+                      if (window.location.href === beforeUrlP && afterSrc === beforeSrcP && Math.abs(afterTime - beforeTimeP) < 1.5) {
+                        fallbackPrevious();
+                      }
+                    }, 350);
+                  } else {
+                    fallbackPrevious();
+                  }
+                } else if (action === 'seek') {
+                  var sec = Number(arg);
+                  if (!isFinite(sec) || sec < 0) return;
+                  if (mp && typeof mp.seekTo === 'function') {
+                    try { mp.seekTo(sec, true); } catch(e) {}
+                  } else if (typeof msHandlers.seekto === 'function') {
+                    try { msHandlers.seekto({ action: 'seekto', seekTime: sec }); } catch(e) {}
+                  } else if (el) {
+                    el.currentTime = sec;
+                  }
+                }
+              } catch(e) {}
+            };
+          } catch(e) {}
+        })();
+        """.trimIndent()
+
+        private fun injectBackgroundMediaScript(view: WebView?, url: String? = view?.url) {
+            if (view == null || BrowserIdentity.isGoogleSignInUrl(url)) return
+            try {
+                view.evaluateJavascript(backgroundMediaScript, null)
+            } catch (_: Exception) {}
+        }
 
         /**
          * Injects script to spoof Desktop screen width/height, platform, client hints, and desktop viewport meta tag.
@@ -762,8 +1341,9 @@ class BrowserSessionManager private constructor() {
                 try {
                     // now, not posted again: the WebView is destroyed just below
                     restoreAutomationInput(tabToRemove.id)
-                    tabToRemove.webView?.onPause()
                     tabToRemove.webView?.let { wv ->
+                        YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
+                        wv.onPause()
                         (wv.parent as? ViewGroup)?.removeView(wv)
                         wv.destroy()
                     }
@@ -790,8 +1370,9 @@ class BrowserSessionManager private constructor() {
         BrowserAgentLock.forget(tabId)
         mainHandler.post {
             try {
-                tabToRemove.webView?.onPause()
                 tabToRemove.webView?.let { wv ->
+                    YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
+                    wv.onPause()
                     (wv.parent as? ViewGroup)?.removeView(wv)
                     wv.destroy()
                 }
@@ -828,6 +1409,7 @@ class BrowserSessionManager private constructor() {
             if (tabView == null) runCatching { cacheView.destroy() }
             tabs.forEach { tab ->
                 tab.webView?.let { wv ->
+                    YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
                     runCatching {
                         wv.stopLoading()
                         wv.clearHistory()
@@ -1062,11 +1644,64 @@ class BrowserSessionManager private constructor() {
         return createWebView(context, tab, isDark)
     }
 
+    class BrowserMediaJsInterface(
+        private val tab: BrowserTabSession,
+        private val getWebView: () -> WebView?
+    ) {
+        @JavascriptInterface
+        fun onMediaState(
+            state: Int,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?,
+            currentTimeMs: Long,
+            durationMs: Long
+        ) {
+            val wv = getWebView() ?: return
+            val context = wv.context ?: return
+            YouTubeMediaSessionManager.onBrowserMediaState(
+                context = context,
+                webView = wv,
+                tabId = tab.id,
+                state = state,
+                title = title.orEmpty(),
+                artist = artist.orEmpty(),
+                artworkUrl = artworkUrl.orEmpty(),
+                url = url.orEmpty(),
+                currentTimeMs = currentTimeMs,
+                durationMs = durationMs
+            )
+        }
+
+        @JavascriptInterface
+        fun onTimeUpdate(
+            currentTimeMs: Long,
+            durationMs: Long,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?
+        ) {
+            val wv = getWebView() ?: return
+            YouTubeMediaSessionManager.onBrowserTimeUpdate(
+                webView = wv,
+                currentTimeMs = currentTimeMs,
+                durationMs = durationMs,
+                title = title.orEmpty(),
+                artist = artist.orEmpty(),
+                artworkUrl = artworkUrl.orEmpty(),
+                url = url.orEmpty()
+            )
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun createWebView(context: Context, tab: BrowserTabSession, isDark: Boolean, loadInitialUrl: Boolean = true): WebView {
         cancelUserFileChooserFor(tab.webView)
         try {
             tab.webView?.let { old ->
+                YouTubeMediaSessionManager.onBrowserWebViewClosed(old)
                 (old.parent as? ViewGroup)?.removeView(old)
                 old.destroy()
             }
@@ -1079,6 +1714,33 @@ class BrowserSessionManager private constructor() {
         val screenContext = MutableContextWrapper(activityOrNull(context) ?: context)
         val wv = object : WebView(screenContext) {
             private fun blocksFlowInput() = tab.blocksUserInput || tab.agentInputLock
+
+            private fun shouldKeepMediaAlive(): Boolean {
+                // Guard against View.<init>() invoking onVisibilityChanged before captured fields are initialized
+                if (!isAttachedToWindow) return false
+                return runCatching {
+                    YouTubeMediaSessionManager.isTrackedBrowserWebView(this) || isMediaKeepAliveUrl(tab.url)
+                }.getOrDefault(false)
+            }
+
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                super.onWindowVisibilityChanged(
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
+
+            override fun dispatchWindowVisibilityChanged(visibility: Int) {
+                super.dispatchWindowVisibilityChanged(
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
+
+            override fun onVisibilityChanged(changedView: View, visibility: Int) {
+                super.onVisibilityChanged(
+                    changedView,
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
 
             override fun onAttachedToWindow() {
                 var p = parent
@@ -1158,8 +1820,21 @@ class BrowserSessionManager private constructor() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
 
+            addJavascriptInterface(
+                BrowserMediaJsInterface(tab) { tab.webView },
+                "AndroidBrowserMedia"
+            )
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(this, backgroundMediaScript, setOf("*"))
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (view != null) {
+                        YouTubeMediaSessionManager.onBrowserPageNavigatedAway(view, url)
+                    }
                     tab.clearError()
                     tab.isLoading = true
                     tab.startLoadingWatchdog(mainHandler)
@@ -1174,6 +1849,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     setAutomationInput(tab, tab.aiBusy)
                 }
 
@@ -1196,6 +1872,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     if (tab.isDevToolsEnabled && view != null && !BrowserIdentity.isGoogleSignInUrl(url)) {
                         ErudaHelper.inject(view, showImmediately = false)
                     }
@@ -1214,6 +1891,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     setAutomationInput(tab, tab.aiBusy)
                     if (tab.agentInputLock) view?.evaluateJavascript(BrowserAutomationScripts.agentInputLock(true, tab.agentZoomPinned), null)
                 }
@@ -1342,6 +2020,7 @@ class BrowserSessionManager private constructor() {
                     // This view can't be used again: it leaves its tab, which builds a new one when it is shown again
                     // (ensureWebViewAttached)
                     if (view != null) {
+                        YouTubeMediaSessionManager.onBrowserWebViewClosed(view)
                         cancelUserFileChooserFor(view)
                         if (tab.webView === view) tab.webView = null
                         ai.antigem.ui.components.ChatWebViewCache.destroyView(view, rendererAlive = false)

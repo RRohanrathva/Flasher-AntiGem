@@ -5383,6 +5383,8 @@
     "media.youTubeMediaSessionManager.browserVideo": "Browser Video",
     "media.youTubeMediaSessionManager.pause": "Pause",
     "media.youTubeMediaSessionManager.play": "Play",
+    "media.youTubeMediaSessionManager.next": "Next",
+    "media.youTubeMediaSessionManager.previous": "Previous",
     "media.youTubeMediaSessionManager.showsPlaybackControlsForVideosIn": "Shows playback controls for videos in chat",
     "miniapps.activity.miniApps": "Mini Apps",
     "miniapps.activity.getApps": "Get apps",

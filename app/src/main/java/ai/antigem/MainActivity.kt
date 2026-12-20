@@ -153,6 +153,7 @@ class MainActivity : ComponentActivity() {
         handleVoiceCallIntent(intent)
         // the capture notification's tap: the Network page (also on a cold start, through the first page shown)
         if (ai.antigem.ui.netcap.NetFloating.handleIntent(intent)) chatViewModel.requestViewMode("NETWORK")
+        if (ai.antigem.data.media.YouTubeMediaSessionManager.handleNotificationIntent(intent)) chatViewModel.requestViewMode("BROWSER")
         // Home-screen shortcuts and widgets: the chat / page / script they asked for (not again when recreated); the
         // chat list they show is kept up to date from here on
         if (savedInstanceState == null) ai.antigem.data.homescreen.HomeRouter.handle(this, chatViewModel, intent)
@@ -1293,6 +1294,7 @@ class MainActivity : ComponentActivity() {
         handleVoiceCallIntent(intent)
         // the capture notification's tap: the Network page (also on a cold start, through the first page shown)
         if (ai.antigem.ui.netcap.NetFloating.handleIntent(intent)) chatViewModel.requestViewMode("NETWORK")
+        if (ai.antigem.data.media.YouTubeMediaSessionManager.handleNotificationIntent(intent)) chatViewModel.requestViewMode("BROWSER")
         ai.antigem.data.homescreen.HomeRouter.handle(this, chatViewModel, intent)
     }
 

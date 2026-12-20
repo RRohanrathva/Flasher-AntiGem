@@ -1609,7 +1609,7 @@ fun YouTubeVideoView(
     }
     val activeVideoId by remember {
         ai.antigem.data.media.YouTubeMediaSessionManager.playbackState
-            .map { it?.videoId }
+            .map { it?.takeUnless { state -> state.isBrowserMedia }?.videoId }
             .distinctUntilChanged()
     }.collectAsState(initial = null)
     val isPlaying = activeVideoId == video.videoId

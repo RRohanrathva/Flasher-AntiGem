@@ -129,3 +129,8 @@
 # and the AAR ships no keep rules.
 -keep class com.google.ai.edge.litertlm.** { *; }
 -dontwarn com.google.ai.edge.litertlm.**
+
+# WebView @JavascriptInterface bridges (browser & YouTube background media tracking)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

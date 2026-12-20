@@ -479,37 +479,15 @@ fun BrowserScreen(
 
 
 
-    if (showTabOverview) {
-        TabOverviewScreen(
-            tabs = tabs,
-            activeTabId = activeTabId,
-            onSelectTab = { tabId ->
-                activeTabId = tabId
-                sessionManager.activeTabId = tabId
-                showTabOverview = false
-            },
-            onCloseTab = { tabId ->
-                closeTab(tabId)
-            },
-            onNewTab = {
-                addNewTab()
-            },
-            onDeleteAllTabs = {
-                sessionManager.closeAllTabs()
-                showTabOverview = false
-                onClose()
-            },
-            onCloseOverview = {
-                showTabOverview = false
-            }
-        )
-        return
-    }
-
     val hasActivePage = activeTab != null && activeTab.url.isNotBlank() && activeTab.url != "about:blank"
 
+    // Keep the Scaffold (and its live WebViews) composed behind TabOverviewScreen so opening
+    // the tab switcher never detaches a WebView or interrupts background media playback.
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .hiddenWhileOffscreen(!showTabOverview),
         containerColor = barBackgroundColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -823,7 +801,7 @@ fun BrowserScreen(
             tabs.forEach { tab ->
                 key(tab.id) {
                     val isActive = tab.id == activeTabId
-                    val tabOnScreen = isActive && isVisible && !isHomePage
+                    val tabOnScreen = isActive && isVisible && !isHomePage && !showTabOverview
                     SideEffect {
                         tab.isOnScreen = tabOnScreen
                     }
@@ -840,7 +818,7 @@ fun BrowserScreen(
                                 translationX = if (isActive && !isHomePage) 0f else -20000f
                             }
                             // a background tab: out of TalkBack's and the keyboard's reach (draws the same)
-                            .hiddenWhileOffscreen(isActive && !isHomePage && !isAddressFocused)
+                            .hiddenWhileOffscreen(isActive && !isHomePage && !isAddressFocused && !showTabOverview)
                     ) {
                         AndroidView(
                             factory = { ctx ->
@@ -992,6 +970,33 @@ fun BrowserScreen(
                 )
             }
         }
+    }
+
+    if (showTabOverview) {
+        TabOverviewScreen(
+            tabs = tabs,
+            activeTabId = activeTabId,
+            onSelectTab = { tabId ->
+                activeTabId = tabId
+                sessionManager.activeTabId = tabId
+                showTabOverview = false
+            },
+            onCloseTab = { tabId ->
+                closeTab(tabId)
+            },
+            onNewTab = {
+                addNewTab()
+            },
+            onDeleteAllTabs = {
+                sessionManager.closeAllTabs()
+                showTabOverview = false
+                onClose()
+            },
+            onCloseOverview = {
+                showTabOverview = false
+            }
+        )
+    }
     }
 
     if (showMoreMenu) {

@@ -45,7 +45,7 @@ fun FloatingVideoPlayerOverlay(
     modifier: Modifier = Modifier
 ) {
     val playback by YouTubeMediaSessionManager.playbackState.collectAsState()
-    val activeState = playback ?: return
+    val activeState = playback?.takeUnless { it.isBrowserMedia } ?: return
     val context = androidx.compose.ui.platform.LocalContext.current
     val thumbnailRequest = remember(context, activeState.thumbnailUrl) {
         coil.request.ImageRequest.Builder(context)
