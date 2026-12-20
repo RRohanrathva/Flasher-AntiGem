@@ -163,9 +163,10 @@ internal object PromptVariables {
         withContext(Dispatchers.IO) {
             if (!state.value.enabled) return@withContext null
             try {
-                val home = LocalEnvironmentManager.getHomeDir(app).canonicalFile
+                val paths = LocalEnvironmentManager.termuxShellPaths(app)
+                val home = File(paths.getValue("HOME")).canonicalFile
                 val script = File(home, path).canonicalFile
-                val bin = LocalEnvironmentManager.getBinDir(app)
+                val bin = File(paths.getValue("PREFIX"), "bin")
                 val bash = File(bin, "bash")
                 val timeout = File(bin, "timeout")
                 if (File(path).isAbsolute || !script.path.startsWith(home.path + File.separator) ||
@@ -178,10 +179,8 @@ internal object PromptVariables {
                     .directory(script.parentFile)
                 builder.environment().apply {
                     clear()
-                    put("HOME", home.path)
-                    put("PREFIX", LocalEnvironmentManager.getPrefixDir(app).path)
-                    put("PATH", "${home.path}/.local/bin:${bin.path}:${bin.path}/applets:/system/bin")
-                    put("TMPDIR", LocalEnvironmentManager.getTmpDir(app).path)
+                    putAll(paths)
+                    put("PATH", paths.getValue("PATH").removeSuffix(":/system/xbin"))
                     put("LANG", "C.UTF-8")
                 }
                 val process = builder.start()

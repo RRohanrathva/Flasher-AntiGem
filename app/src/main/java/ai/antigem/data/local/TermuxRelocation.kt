@@ -362,15 +362,27 @@ object TermuxRelocation {
     } catch (_: Exception) { false }
 
     /** Writes [file] only when its content differs: via a temporary file and a rename, so a symlink there is replaced, never written through. */
-    internal fun writeIfChanged(file: File, content: String, executable: Boolean) {
+    internal fun writeIfChanged(
+        file: File,
+        content: String,
+        executable: Boolean,
+        preservePermissions: Boolean = false
+    ) {
         if (file.isFile && file.readText() == content) return
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.writeText(content)
-        try { Os.chmod(tmp.absolutePath, if (executable) 0x1ED else 0x1A4) } catch (_: Exception) {} // 0755 / 0644
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        val parent = file.parentFile
+        parent?.mkdirs()
+        val mode = if (preservePermissions && file.isFile) {
+            Os.stat(file.absolutePath).st_mode and 0x1FF
+        } else {
+            if (executable) 0x1ED else 0x1A4 // 0755 / 0644
+        }
+        val tmp = File.createTempFile(".${file.name}.", ".tmp", parent)
+        try {
+            tmp.writeText(content)
+            Os.chmod(tmp.absolutePath, mode)
+            Os.rename(tmp.absolutePath, file.absolutePath)
+        } finally {
+            tmp.delete()
         }
     }
 

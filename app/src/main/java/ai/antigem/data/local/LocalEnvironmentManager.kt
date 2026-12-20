@@ -194,6 +194,46 @@ object LocalEnvironmentManager {
         _installerLogs.value = emptyList()
     }
 
+    internal fun termuxFilesDir(context: Context): File {
+        val files = context.filesDir
+        val legacy = "/data/data/${context.packageName}/files"
+        if (files.path != legacy) return files
+
+        val ownerFiles = File("/data/user/0/${context.packageName}/files")
+        val sameDirectory = runCatching {
+            val current = Os.stat(files.path)
+            val owner = Os.stat(ownerFiles.path)
+            current.st_dev == owner.st_dev && current.st_ino == owner.st_ino
+        }.getOrDefault(false)
+        return if (sameDirectory) ownerFiles else files
+    }
+
+    internal fun normalizeTermuxPath(context: Context, path: String): String {
+        val legacy = "/data/data/${context.packageName}/files"
+        if (path != legacy && !path.startsWith("$legacy/")) return path
+        val ownerFiles = "/data/user/0/${context.packageName}/files"
+        return if (termuxFilesDir(context).path == ownerFiles) ownerFiles + path.removePrefix(legacy) else path
+    }
+
+    internal fun termuxShellPaths(context: Context, includeApplets: Boolean = true): Map<String, String> =
+        termuxShellPaths(termuxFilesDir(context).path, includeApplets)
+
+    private fun termuxShellPaths(files: String, includeApplets: Boolean = true): Map<String, String> {
+        val prefix = "$files/usr"
+        val home = "$files/home"
+        val bin = "$prefix/bin"
+        val executablePaths = if (includeApplets) "$bin:$bin/applets" else bin
+        return mapOf(
+            "PREFIX" to prefix,
+            "HOME" to home,
+            "PATH" to "$home/.local/bin:$executablePaths:/system/bin:/system/xbin",
+            "TMPDIR" to "$prefix/tmp"
+        )
+    }
+
+    private fun termuxPathExports(files: String): String =
+        termuxShellPaths(files).entries.joinToString("\n") { (name, path) -> "export $name=\"$path\"" }
+
     fun getPrefixDir(context: Context): File = File(context.filesDir, "usr")
     fun getBinDir(context: Context): File = File(getPrefixDir(context), "bin")
     fun getLibDir(context: Context): File = File(getPrefixDir(context), "lib")
@@ -201,6 +241,67 @@ object LocalEnvironmentManager {
     fun getTmpDir(context: Context): File = File(getPrefixDir(context), "tmp")
     fun getHomeDir(context: Context): File = File(context.filesDir, "home")
     fun getProjectsDir(context: Context): File = File(getHomeDir(context), "projects")
+
+    /**
+     * Termux's login selects the user's shell and termux-exec library using package paths, then
+     * sources termux-login.sh before exec. Translate those paths at that point, including on a
+     * restored rootfs. Termux upgrades can replace the hook, so check it before opening a session.
+     */
+    @Synchronized
+    internal fun ensureTermuxLoginPaths(context: Context) {
+        val owner = "/data/user/0/${context.packageName}/files"
+        if (termuxFilesDir(context).path != owner) return
+        val prefix = File(owner, "usr")
+        val legacy = "/data/data/${context.packageName}/files"
+        updateGeneratedTermuxProfiles(legacy, owner)
+        if (!File(prefix, "bin/login").isFile) return
+
+        try {
+            val hook = File(prefix, "etc/termux-login.sh").canonicalFile
+            val marker = "# AntiGem: use Android app paths for the login environment"
+            val existing = if (hook.exists()) hook.readText() else ""
+            if (existing.lineSequence().any { it == marker }) return
+
+            val block = """
+                |$marker
+                |case "${'$'}{SHELL-}" in
+                |    '$legacy/'*) export SHELL='$owner/'"${'$'}{SHELL#'$legacy/'}" ;;
+                |esac
+                |case "${'$'}{LD_PRELOAD-}" in
+                |    '$legacy/usr/lib/libtermux-exec.so'|'$legacy/usr/lib/libtermux-exec-ld-preload.so')
+                |        export LD_PRELOAD='$owner/'"${'$'}{LD_PRELOAD#'$legacy/'}" ;;
+                |esac
+                |""".trimMargin()
+            val separator = if (existing.isEmpty() || existing.endsWith('\n')) "" else "\n"
+            TermuxRelocation.writeIfChanged(
+                hook, existing + separator + block, executable = false, preservePermissions = true
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not configure the Termux login paths", e)
+        }
+    }
+
+    private fun updateGeneratedTermuxProfiles(legacy: String, owner: String) {
+        val profiles = listOf(
+            File(owner, "home/.bashrc") to "# AntiGem Local Linux Environment\n",
+            File(owner, "usr/etc/profile") to ""
+        )
+        for ((file, header) in profiles) {
+            try {
+                if (!file.isFile || isSymlink(file)) continue
+                val oldBlock = header + termuxPathExports(legacy) + "\n"
+                val content = file.readText()
+                if (!content.startsWith(oldBlock)) continue
+                val newBlock = header + termuxPathExports(owner) + "\n"
+                TermuxRelocation.writeIfChanged(
+                    file, newBlock + content.removePrefix(oldBlock), executable = false, preservePermissions = true
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not update the paths in ${file.name}", e)
+            }
+        }
+    }
+
     /** The phone's runtime is installed: the Ubuntu chroot when it is the chosen one, else the Termux environment. */
     fun isInstalled(context: Context): Boolean {
         if (AuthPreferences(context).isChrootModeSync()) {
@@ -2369,15 +2470,15 @@ object LocalEnvironmentManager {
 
         projectsDir.mkdirs()
 
+        val runtimeFiles = termuxFilesDir(context).path
+        val pathExports = termuxPathExports(runtimeFiles)
+
         // Setup $HOME/.bashrc only if not provided by the archive
         val bashrc = File(homeDir, ".bashrc")
         if (!bashrc.exists()) {
             bashrc.writeText(
                 """# AntiGem Local Linux Environment
-export PREFIX="${prefixDir.absolutePath}"
-export HOME="${homeDir.absolutePath}"
-export PATH="${homeDir.absolutePath}/.local/bin:${binDir.absolutePath}:${binDir.absolutePath}/applets:/system/bin:/system/xbin"
-export TMPDIR="${prefixDir.absolutePath}/tmp"
+$pathExports
 export TERM="xterm-256color"
 export COLORTERM="truecolor"
 export TERMUX_VERSION="0.118.0"
@@ -2428,10 +2529,7 @@ fi
         val etcProfile = File(etcDir, "profile")
         if (!etcProfile.exists()) {
             etcProfile.writeText(
-                """export PREFIX="${prefixDir.absolutePath}"
-export HOME="${homeDir.absolutePath}"
-export PATH="${homeDir.absolutePath}/.local/bin:${binDir.absolutePath}:${binDir.absolutePath}/applets:/system/bin:/system/xbin"
-export TMPDIR="${prefixDir.absolutePath}/tmp"
+                """$pathExports
 export TERM="xterm-256color"
 export COLORTERM="truecolor"
 export TERMUX_VERSION="0.118.0"
@@ -2523,9 +2621,9 @@ All files created here persist inside the application.
             }
             try {
                 val pb = ProcessBuilder(sshKeygen.absolutePath, "-A")
-                pb.environment()["PREFIX"] = prefixDir.absolutePath
-                pb.environment()["HOME"] = homeDir.absolutePath
-                pb.environment()["PATH"] = "${binDir.absolutePath}:/system/bin"
+                pb.environment()["PREFIX"] = "$runtimeFiles/usr"
+                pb.environment()["HOME"] = "$runtimeFiles/home"
+                pb.environment()["PATH"] = "$runtimeFiles/usr/bin:/system/bin"
                 val process = pb.start()
                 process.waitForCompat(5, java.util.concurrent.TimeUnit.SECONDS)
                 log("Generated fresh OpenSSH host keys via ssh-keygen -A")
@@ -2534,6 +2632,7 @@ All files created here persist inside the application.
             }
         }
 
+        ensureTermuxLoginPaths(context)
         TermuxRelocation.ensurePackageHooks(context)
     }
 
@@ -2550,16 +2649,8 @@ All files created here persist inside the application.
 
         var resolvedWorkingDir = workingDir
         if (context != null) {
-            val prefix = getPrefixDir(context)
-            val bin = getBinDir(context)
-            val lib = getLibDir(context)
-            val home = getHomeDir(context)
-            val tmp = getTmpDir(context)
-
-            env["PREFIX"] = prefix.absolutePath
-            env["HOME"] = home.absolutePath
-            env["PATH"] = "${home.absolutePath}/.local/bin:${bin.absolutePath}:${bin.absolutePath}/applets:/system/bin:/system/xbin"
-            env["TMPDIR"] = tmp.absolutePath
+            val paths = termuxShellPaths(context)
+            env.putAll(paths)
             env["TERM"] = "xterm-256color"
             env["COLORTERM"] = "truecolor"
             env["TERMUX_VERSION"] = "0.118.0"
@@ -2572,7 +2663,7 @@ All files created here persist inside the application.
             env["LC_ALL"] = "en_US.UTF-8"
 
             if (resolvedWorkingDir == null || !File(resolvedWorkingDir).exists()) {
-                resolvedWorkingDir = home.absolutePath
+                resolvedWorkingDir = paths.getValue("HOME")
             }
         }
 
@@ -2581,9 +2672,10 @@ All files created here persist inside the application.
         }
 
         val shellBinary = if (context != null) {
-            val localBash = File(getBinDir(context), "bash")
-            val localDash = File(getBinDir(context), "dash")
-            val localSh = File(getBinDir(context), "sh")
+            val bin = File(termuxFilesDir(context), "usr/bin")
+            val localBash = File(bin, "bash")
+            val localDash = File(bin, "dash")
+            val localSh = File(bin, "sh")
             when {
                 localBash.exists() && localBash.canExecute() -> localBash.absolutePath
                 localDash.exists() && localDash.canExecute() -> localDash.absolutePath
@@ -2603,6 +2695,7 @@ All files created here persist inside the application.
         }
 
         val procEnv = processBuilder.environment()
+        if (context != null) procEnv["SHELL"] = shellBinary
         procEnv.putAll(env)
         processBuilder.redirectErrorStream(true)
 
@@ -2713,8 +2806,7 @@ All files created here persist inside the application.
         val startTime = System.currentTimeMillis()
         val binDir = getBinDir(context)
         val prefixDir = getPrefixDir(context)
-        val homeDir = getHomeDir(context)
-        val tmpDir = getTmpDir(context)
+        val paths = termuxShellPaths(context, includeApplets = false)
 
         // without the environment there is no home folder to run in (starting the process would throw)
         if (!isTermuxInstalled(context)) {
@@ -2753,12 +2845,9 @@ All files created here persist inside the application.
         cmdList.addAll(args)
 
         val pb = ProcessBuilder(cmdList)
-        pb.directory(homeDir)
+        pb.directory(File(paths.getValue("HOME")))
         val env = pb.environment()
-        env["PREFIX"] = prefixDir.absolutePath
-        env["HOME"] = homeDir.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
-        env["PATH"] = "${homeDir.absolutePath}/.local/bin:${binDir.absolutePath}:${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+        env.putAll(paths)
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["LANG"] = "en_US.UTF-8"
@@ -2807,8 +2896,7 @@ All files created here persist inside the application.
         val startTime = System.currentTimeMillis()
         val binDir = getBinDir(context)
         val prefixDir = getPrefixDir(context)
-        val homeDir = getHomeDir(context)
-        val tmpDir = getTmpDir(context)
+        val paths = termuxShellPaths(context, includeApplets = false)
 
         // without the environment there is no home folder to run in (starting the process would throw)
         if (!isTermuxInstalled(context)) {
@@ -2825,12 +2913,9 @@ All files created here persist inside the application.
         }
 
         val pb = ProcessBuilder(listOf(bashPath, "-c", command))
-        pb.directory(homeDir)
+        pb.directory(File(paths.getValue("HOME")))
         val env = pb.environment()
-        env["PREFIX"] = prefixDir.absolutePath
-        env["HOME"] = homeDir.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
-        env["PATH"] = "${homeDir.absolutePath}/.local/bin:${binDir.absolutePath}:${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+        env.putAll(paths)
         env["DEBIAN_FRONTEND"] = "noninteractive"
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"

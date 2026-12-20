@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.antigem.data.preferences.AuthPreferences
+import ai.antigem.data.local.LocalEnvironmentManager
 import ai.antigem.data.remote.AgyHubClient
 import ai.antigem.data.remote.McpDeviceId
 import ai.antigem.domain.model.AiModel
@@ -39,7 +40,8 @@ import ai.antigem.i18n.L
 /** Antigravity MCP servers and the Cascade MCP plugin marketplace. Moved out of ChatViewModel unchanged. */
 class AgyMcpManager(
     private val backendScope: CoroutineScope,
-    private val agyHubClient: AgyHubClient
+    private val agyHubClient: AgyHubClient,
+    private val appContext: Context
 ) {
 
     private val _mcpServers = MutableStateFlow<List<ai.antigem.domain.model.McpServerState>>(emptyList())
@@ -300,12 +302,9 @@ class AgyMcpManager(
                             // A server runs the MCP on its own Linux: those Termux paths would break it there.
                             // the Ubuntu chroot is a plain Linux too: no Termux loader or paths there
                             if (!AuthPreferences.currentRemoteMode && !ai.antigem.data.local.chroot.ChrootManager.isActiveNow()) {
-                                if (!envMap.containsKey("LD_PRELOAD")) {
-                                    envMap["LD_PRELOAD"] = "/data/data/${ai.antigem.BuildConfig.APPLICATION_ID}/files/usr/lib/libtermux-exec.so"
-                                }
-                                if (!envMap.containsKey("PATH")) {
-                                    envMap["PATH"] = "/data/data/${ai.antigem.BuildConfig.APPLICATION_ID}/files/home/.local/bin:/data/data/${ai.antigem.BuildConfig.APPLICATION_ID}/files/usr/bin:/system/bin"
-                                }
+                                val files = LocalEnvironmentManager.termuxFilesDir(appContext).path
+                                envMap.putIfAbsent("LD_PRELOAD", "$files/usr/lib/libtermux-exec.so")
+                                envMap.putIfAbsent("PATH", "$files/home/.local/bin:$files/usr/bin:/system/bin")
                             }
                             if (envMap.isNotEmpty()) {
                                 val envObj = org.json.JSONObject()
@@ -394,7 +393,7 @@ class AgyMcpManager(
             _mcpErrorMessage.value = null
             _mcpStatusMessage.value = null
             try {
-                val res = agyHubClient.installCascadePlugin(plugin)
+                val res = agyHubClient.installCascadePlugin(plugin, appContext)
                 if (res.isSuccess) {
                     _mcpStatusMessage.value = L.agent.agyMcpManager.installedAndActivatedTitleMcpServer(plugin.title)
                     delay(500)

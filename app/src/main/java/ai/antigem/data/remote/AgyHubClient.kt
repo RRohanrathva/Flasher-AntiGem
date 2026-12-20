@@ -1,5 +1,6 @@
 package ai.antigem.data.remote
 
+import android.content.Context
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.core.AgyCsrfManager
 import ai.antigem.data.remote.dto.AgyStreamFrameDto
@@ -460,9 +461,10 @@ class AgyHubClient {
 
     suspend fun installCascadePlugin(
         plugin: ai.antigem.data.remote.dto.AvailableCascadePluginDto,
+        context: Context,
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<Unit> =
-        pluginService.installCascadePlugin(plugin, hubUrl)
+        pluginService.installCascadePlugin(plugin, context, hubUrl)
 
     suspend fun getBuildWithGooglePlugins(
         hubUrl: String = AuthPreferences.currentHubUrl

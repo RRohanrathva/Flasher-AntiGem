@@ -154,6 +154,7 @@ class LocalPtySession(
         internal fun prepareRuntime(context: Context, termux: Boolean) {
             LocalEnvironmentManager.ensureZshDefaults(context)
             if (!termux) return
+            LocalEnvironmentManager.ensureTermuxLoginPaths(context)
             LocalEnvironmentManager.ensureGlibcEnvironment(context)
             LocalEnvironmentManager.ensureClaudeWrapper(context)
             LocalEnvironmentManager.ensureOpenCodeWrapper(context)
@@ -227,18 +228,17 @@ class LocalPtySession(
                     terminalSession.updateSize(safeCols, safeRows)
                 } catch (_: Exception) {}
             } else {
-                val prefix = LocalEnvironmentManager.getPrefixDir(context)
-                val bin = LocalEnvironmentManager.getBinDir(context)
-                val lib = LocalEnvironmentManager.getLibDir(context)
-                val home = LocalEnvironmentManager.getHomeDir(context)
-                val tmp = LocalEnvironmentManager.getTmpDir(context)
+                val paths = LocalEnvironmentManager.termuxShellPaths(context)
+                val bin = File(paths.getValue("PREFIX"), "bin")
+                val home = paths.getValue("HOME")
 
                 val loginShellBinaries = arrayOf("login", "bash", "zsh", "fish", "sh")
 
                 val shellBinary = when {
                     forceShell != null && File(bin, forceShell).exists() && File(bin, forceShell).canExecute() -> File(bin, forceShell).absolutePath
                     forceShell != null && File(bin, forceShell).exists() -> File(bin, forceShell).absolutePath
-                    forceShell != null && File(forceShell).exists() -> File(forceShell).absolutePath
+                    forceShell != null && File(forceShell).exists() ->
+                        LocalEnvironmentManager.normalizeTermuxPath(context, File(forceShell).absolutePath)
                     else -> {
                         var found: String? = null
                         for (name in loginShellBinaries) {
@@ -268,10 +268,7 @@ class LocalPtySession(
                     }
                 } catch (_: Exception) {}
 
-                envMap["PREFIX"] = prefix.absolutePath
-                envMap["HOME"] = home.absolutePath
-                envMap["PATH"] = "${home.absolutePath}/.local/bin:${bin.absolutePath}:${bin.absolutePath}/applets:/system/bin:/system/xbin"
-                envMap["TMPDIR"] = tmp.absolutePath
+                envMap.putAll(paths)
                 envMap["TERM"] = "xterm-256color"
                 envMap["COLORTERM"] = "truecolor"
                 if (envMap["LS_COLORS"].isNullOrEmpty()) envMap["LS_COLORS"] = TERMINAL_LS_COLORS
@@ -293,7 +290,8 @@ class LocalPtySession(
 
                 val isLoginShell = shellBinary != "/system/bin/sh"
                 val processName = (if (isLoginShell) "-" else "") + File(shellBinary).name
-                val cwd = if (File(workingDirectory).exists()) workingDirectory else home.absolutePath
+                val requestedCwd = LocalEnvironmentManager.normalizeTermuxPath(context, workingDirectory)
+                val cwd = if (File(requestedCwd).exists()) requestedCwd else home
                 val shellArgs = if (!initialCommand.isNullOrBlank()) {
                     if (execShellAfterCommand) {
                         arrayOf(processName, "-c", "$initialCommand; exec $shellBinary")

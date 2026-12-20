@@ -113,6 +113,40 @@ Under **Settings → Terminal & Shell**, you can configure whether the shell exe
 
 ## 🛠️ Troubleshooting Terminal Issues
 
+### Why do terminal tools sometimes show two paths to the same file?
+
+On Android's primary profile, `/data/data/ai.antigem/files` and
+`/data/user/0/ai.antigem/files` are two names for the same app directory.
+New local Termux sessions use `/data/user/0` for app paths in `HOME`, `SHELL`,
+`PREFIX`, `PATH`, and `TMPDIR`. The package name can differ by build, and other
+Android profiles use the directory Android provides for that profile. Your own
+shell startup files can override these defaults.
+
+Termux packages, `ps`, and `/proc` can still show `/data/data`. Use `$HOME` and
+`$PREFIX` in scripts. If you compare path strings from different tools, convert
+either spelling to the one used by the environment first. On Android versions
+that use a bind mount for the alias, `realpath` alone can leave both spellings intact.
+
+```sh
+antigem_path() (
+    app_files=${PREFIX%/usr}
+    case "$app_files" in
+        /data/user/0/*/files)
+            alias_dir=/data/data/${app_files#/data/user/0/}
+            case "$1" in
+                "$alias_dir"|"$alias_dir/"*)
+                    printf '%s%s\n' "$app_files" "${1#"$alias_dir"}"
+                    exit
+                    ;;
+            esac
+            ;;
+    esac
+    printf '%s\n' "$1"
+)
+```
+
+Use `antigem_path "$path"` on paths from both tools before comparing them.
+
 ### ❌ Symptom: My terminal tab disappeared or reopened with my old session.
 - **Explanation**: AntiGem uses persistent **tmux** sessions. When you reopen the terminal, it connects to existing background sessions (*"Restoring active terminal sessions..."*). Your running programs, command history, and shell state are preserved.
 
