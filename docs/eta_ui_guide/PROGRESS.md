@@ -23,6 +23,7 @@
 | [Liquid glass and preview](#2026-12-20--liquid-glass-and-preview) | Optional Android rendering and [percentage blur](#2026-12-20--percentage-blur) in source | Compilation and phone review pending |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
+| [Termux setup](#2026-12-20--termux-setup) | Official bootstrap, package choices, live terminal, [onboarding actions](#2026-12-20--onboarding-actions) and [skip and recovery](#2026-12-20--linux-setup-skip-and-recovery) in source | Compilation and phone review pending |
 | [IDE Find in Files](#2026-12-20--ide-find-in-files) | Project search, replacement preview and anchored menus implemented in source | Pending compilation and phone review |
 
 [Alpha onboarding](#2026-12-16--alpha-onboarding) and the [first-launch warning](#2026-12-17--alpha-onboarding--first-launch-warning) are separate changes. Source changes only, awaiting authorized verification.
@@ -30,6 +31,36 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · Installer progress
+
+Both installation screens use the standard setup terminal icon. Progress stays in the active checklist row. Compared the separate icon and title in [Mangi-11’s Eta ListEmptyState.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/ListEmptyState.kt#L46-L67) (GPLv3). AntiGem keeps its existing terminal symbol. Compilation and phone review of both screens are pending.
+
+### 2026-12-20 · Linux setup skip and recovery
+
+On 64-bit phones, skipping before installation requires typing `iwillinstallmyselflater` after a warning about unavailable local tools and agents. The 32-bit path keeps one-tap skipping. Choosing a remote connection still goes straight to its setup. After bootstrap, the package picker and recovery screen have no skip action. A short, neutral error message offers Retry and Back. The terminal keyboard retains Ctrl+C and the overlay header has no interrupt shortcut.
+
+Compared the confirm and dismiss actions in [Mangi-11’s Eta SettingsScreen.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt#L392-L424) (GPLv3). AntiGem uses its setup footer for retry and a scrollable confirmation dialog for skipping. Compilation and phone review are pending. Check incorrect input, dismissal, the 32-bit exception, interrupting through the keyboard, selection retention and retry.
+
+### 2026-12-20 · Required terminal tools
+
+Git, Zsh, ripgrep, OpenSSH, zip and unzip stay locked for new installations. Python and Node.js start checked. Turning off either tool, including through the core-only preset, opens a warning for the affected runtime before applying the change. Cancel keeps the entire previous selection. The typed unlock has been removed.
+
+Compared the grouped choices and confirm/cancel actions in [Mangi-11’s Eta SettingsScreen.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt#L392-L424) (GPLv3). AntiGem uses its existing setup cards and a single warning when both runtimes are deselected. Compilation and phone review are pending. Check individual and combined warnings, cancellation, restore defaults and retry.
+
+### 2026-12-20 · Onboarding actions
+
+The Welcome feature card uses a 1 dp theme outline over the page background. Primary actions keep their glass capsule. Secondary setup actions, including Change source, Skip for now and Skip safety check, use plain text with press feedback and a 48 dp minimum target. The safety confirmation and skip behavior are unchanged.
+
+Compared the secondary text colors and action hierarchy in Mangi-11’s [Eta SpeechControls.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/SpeechControls.kt#L730-L752) (GPLv3). The unfilled secondary actions and outlined Welcome card follow the requested AntiGem treatment. Compilation and phone review are pending. Check both themes, paired actions with long translations and the safety confirmation.
+
+### 2026-12-20 · Termux setup
+
+New installations use the latest compatible official Termux APT bootstrap for the APK architecture. The installer checks release size and SHA-256 before extraction. Onboarding and the local tools dialog share the package picker, locked core tools and typed warning. An unfinished package step keeps the base available for retry. Archive restores and Ubuntu retain their own flows.
+
+Compared Mangi-11’s [Eta at 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui) (GPLv3), including AgentAppShell.kt, TopBarBackdrop.kt, GlassBackdrop.kt, AgentModelPicker.kt, AgentChatBody.kt, AgentChatInputBar.kt and SettingsScreen.kt. AntiGem keeps SetupPage’s scroll capture, glass action capsules, solid fallback and step indicator. The preview reads the existing emulator. Only the expanded dialog attaches the native terminal, using the same controls as REA. Download and extraction retain a read-only log.
+
+The Zsh profile and plugin revisions came from the requested read-only ADB access to ai.antidev. Package paths adapt to each build. Compilation, tests and installation were not requested. Next review covers both ABIs, incorrect confirmation, Ctrl+C during upgrade and install, manual recovery, rotation, restart, resuming through Settings, ZIP restore and glass disabled.
 
 ### 2026-12-20 · Percentage blur
 

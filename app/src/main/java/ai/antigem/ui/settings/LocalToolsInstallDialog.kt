@@ -3,6 +3,10 @@ package ai.antigem.ui.settings
 import ai.antigem.data.local.BootstrapSource
 import ai.antigem.data.local.LocalEnvironmentManager as Environment
 import ai.antigem.data.local.LocalInstallerState
+import ai.antigem.data.local.TermuxPackages
+import ai.antigem.ui.onboarding.PackageSetupPage
+import ai.antigem.ui.onboarding.PackageTerminal
+import androidx.compose.ui.window.DialogProperties
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.i18n.L
 import ai.antigem.ui.components.rememberFilePickerLauncher
@@ -43,14 +47,16 @@ fun LocalToolsInstallDialog(
     val previous = Environment.retrySource.takeUnless { state is LocalInstallerState.Idle }
     var source by rememberSaveable { mutableIntStateOf(when (previous) {
         is BootstrapSource.LocalZipUri -> 2
-        BootstrapSource.BaseMinimum -> 1
         else -> 0
     }) }
     var archive by rememberSaveable { mutableStateOf((previous as? BootstrapSource.LocalZipUri)?.uri) }
     var ubuntu by rememberSaveable { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
-    val running = state is LocalInstallerState.Downloading || state is LocalInstallerState.Extracting ||
+    LaunchedEffect(Unit) { Environment.resumeSetup(context) }
+    var terminalOpen by rememberSaveable { mutableStateOf(false) }
+    val packages = state as? LocalInstallerState.Packages
+    val running = packages?.running == true || state is LocalInstallerState.Downloading || state is LocalInstallerState.Extracting ||
         state is LocalInstallerState.Configuring || state is LocalInstallerState.Verifying
     val locked = state is LocalInstallerState.Downloading || state is LocalInstallerState.Extracting
     val unsupported = remember { Environment.isUnsupported32BitDevice() }
@@ -63,8 +69,7 @@ fun LocalToolsInstallDialog(
     }
     fun start(selection: BootstrapSource? = null) {
         val request = selection ?: when (source) {
-            0 -> BootstrapSource.Auto
-            1 -> BootstrapSource.BaseMinimum
+            0 -> BootstrapSource.Official
             else -> archive?.let { BootstrapSource.LocalZipUri(it) } ?: return picker.launch("*/*")
         }
         if (running) return
@@ -76,6 +81,22 @@ fun LocalToolsInstallDialog(
         val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (running) window?.addFlags(keep)
         onDispose { if (running) window?.clearFlags(keep) }
+    }
+    if (packages != null) {
+        Dialog(onDismissRequest = {
+            if (packages.error != null) Environment.changePackages(packages, packages.selected)
+            else onDismiss()
+        }, properties = DialogProperties(
+            usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false
+        )) {
+            Surface(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    PackageSetupPage(packages, authPreferences, { terminalOpen = true }, onRunInBackground = onDismiss)
+                }
+            }
+        }
+        if (terminalOpen) PackageTerminal(state, authPreferences) { terminalOpen = false }
+        return
     }
     if (ubuntu) {
         ChrootSetupDialog(onDismiss = { ubuntu = false }, activate = !fromSettings) {
@@ -114,12 +135,10 @@ fun LocalToolsInstallDialog(
                     LocalInstallerState.Idle -> {
                         if (unsupported) Text(L.settings.connections.invalidArch, color = MaterialTheme.colorScheme.error)
                         Column(Modifier.selectableGroup()) {
-                            ChrootRadioRow(L.settings.localToolsInstall.autoDownloadGithub,
-                                L.settings.connections.auto(Environment.ROOTFS_SIZE_LABEL), source == 0, !unsupported) { source = 0 }
+                            ChrootRadioRow(L.onboarding.packages.official,
+                                L.onboarding.packages.download(Environment.BOOTSTRAP_SIZE_LABEL), source == 0, !unsupported) { source = 0 }
                             ChrootRadioRow(L.settings.localToolsInstall.localZipArchive,
                                 L.settings.localToolsInstall.pickAnExistingBootstrapZipFile, source == 2) { source = 2 }
-                            ChrootRadioRow(L.settings.localToolsInstall.baseMinimumTermux,
-                                L.settings.connections.base(Environment.getBootstrapArch()), source == 1) { source = 1 }
                         }
                         if (source == 2) TextButton(onClick = { picker.launch("*/*") }) {
                             Text(if (archive == null) L.settings.localToolsInstall.browseSelectZipFile else L.settings.localToolsInstall.changeSelectedZip)
@@ -129,11 +148,6 @@ fun LocalToolsInstallDialog(
                             Text(L.common.ubuntuChrootRoot, Modifier.padding(start = 16.dp))
                         }
                         Text(L.settings.localToolsInstall.aRealUbuntuForRootedPhones)
-                    }
-                    is LocalInstallerState.Discovering -> Text(current.message)
-                    is LocalInstallerState.AwaitingConfirmation -> {
-                        Text(L.settings.localToolsInstall.foundTermuxBootstrapPackage)
-                        Text(current.packageInfo.url)
                     }
                     is LocalInstallerState.Success -> {
                         Text(current.message)
@@ -145,26 +159,23 @@ fun LocalToolsInstallDialog(
                 }
                 if (source == 2) archive?.let { Text(L.settings.localToolsInstall.selectedValue(it.lastPathSegment.orEmpty())) }
                 TextButton(onClick = { details = !details }) { Text(L.settings.connections.details) }
-                if (details) LocalDetails(state, source)
+                if (details) LocalDetails(source)
                 if (state !is LocalInstallerState.Idle && logs.isNotEmpty()) InstallationLog(logs, 0L, running)
                 when (val current = state) {
                     LocalInstallerState.Idle -> {
                         if (authPreferences.isChrootModeSync()) Text(L.settings.connections.localSwitch, color = MaterialTheme.colorScheme.error)
                         Button(onClick = { start() }, enabled = source != 0 || !unsupported) {
                             Text(when (source) {
-                                0 -> L.settings.connections.appInstall(Environment.ROOTFS_SIZE_LABEL)
-                                1 -> L.settings.localToolsInstall.downloadBaseTermux33mb
+                                0 -> L.onboarding.linuxSetup.installSize(Environment.BOOTSTRAP_SIZE_LABEL)
                                 else -> if (archive == null) L.settings.localToolsInstall.chooseZip else L.settings.localToolsInstall.installLocalZip
                             })
                         }
                         TextButton(onClick = onDismiss) { Text(L.common.cancel) }
                     }
-                    is LocalInstallerState.AwaitingConfirmation -> {
-                        Button(onClick = { start(BootstrapSource.DirectUrl(current.packageInfo.url)) }) { Text(L.settings.localToolsInstall.confirmDownload) }
-                        TextButton(onClick = Environment::resetState) { Text(L.common.change) }
-                    }
-                    is LocalInstallerState.Discovering -> TextButton(onClick = Environment::resetState) { Text(L.settings.localToolsInstall.cancelSearch) }
                     is LocalInstallerState.Success -> {
+                        if (TermuxPackages.terminal.value != null) TextButton(onClick = { terminalOpen = true }) {
+                            Text(L.settings.rea.showTerminal)
+                        }
                         Button(onClick = onDismiss) { Text(L.common.done) }
                         TextButton(onClick = { onDismiss(); onOpenTerminal() }) { Text(L.common.terminal) }
                     }
@@ -180,6 +191,7 @@ fun LocalToolsInstallDialog(
             }
         }
     }
+    if (terminalOpen) PackageTerminal(state, authPreferences) { terminalOpen = false }
 }
 
 @Composable
@@ -203,10 +215,9 @@ private fun LocalProgress(state: LocalInstallerState) {
 }
 
 @Composable
-private fun LocalDetails(state: LocalInstallerState, source: Int) {
+private fun LocalDetails(source: Int) {
     val hardware = remember { Environment.getDeviceHardwareInfo() }
-    val info = (state as? LocalInstallerState.AwaitingConfirmation)?.packageInfo
-    Text(L.settings.shell.address(L.settings.localToolsInstall.architecture, info?.arch ?: hardware.arch))
+    Text(L.settings.shell.address(L.settings.localToolsInstall.architecture, hardware.arch))
     Text(L.settings.shell.address(L.settings.localToolsInstall.addressSpace, hardware.vaBits?.let { L.settings.connections.bits(it) } ?: L.settings.connections.unknown))
     Text(L.settings.shell.address(L.settings.localToolsInstall.atomics, when (hardware.hasAtomics) {
         true -> L.settings.localToolsInstall.supported
@@ -214,12 +225,5 @@ private fun LocalDetails(state: LocalInstallerState, source: Int) {
         null -> L.settings.connections.unknown
     }))
     Text(Environment.getInstallPath(LocalContext.current))
-    if (info == null && source != 0) {
-        Text(if (source == 1) L.settings.localToolsInstall.baseMinimumTermux else L.settings.localToolsInstall.localZipArchive)
-        return
-    }
-    Text(info?.releaseTag ?: Environment.HARDCODED_ROOTFS_TAG)
-    Text(info?.assetName ?: Environment.HARDCODED_ROOTFS_ASSET)
-    Text(info?.sizeFormatted ?: Environment.ROOTFS_SIZE_LABEL)
-    info?.let { Text(it.packageName) }
+    Text(if (source == 0) L.onboarding.packages.source else L.settings.localToolsInstall.localZipArchive)
 }

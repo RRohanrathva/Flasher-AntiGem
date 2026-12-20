@@ -4,7 +4,9 @@ import ai.antigem.ui.components.chatGlass
 import ai.antigem.data.local.BootstrapSource
 import ai.antigem.data.local.LocalEnvironmentManager
 import ai.antigem.data.local.LocalInstallerState
-import ai.antigem.data.local.RootfsMirror
+import ai.antigem.data.local.TermuxBootstrap
+import ai.antigem.data.local.TermuxPackages
+import ai.antigem.ui.settings.InstallationLog
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.i18n.L
 import ai.antigem.theme.AppColors
@@ -49,10 +51,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,7 +64,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -74,20 +75,21 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,30 +113,72 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ai.antigem.ui.components.LocalTalkBackOn
-import ai.antigem.ui.components.a11yMinTouchTarget
 
 /** What the Linux page shows now. */
-private enum class LinuxPhase { UNSUPPORTED, PICK, FINDING, CONFIRM, INSTALLING, DONE, ERROR }
+private enum class LinuxPhase { UNSUPPORTED, PICK, PACKAGES, INSTALLING, DONE, ERROR }
 
 /** The way to install picked on the Linux page. */
-private enum class SourceKind { FULL, MINIMAL, ZIP }
+private enum class SourceKind { OFFICIAL, ZIP }
+
+private const val SKIP_LINUX_PHRASE = "iwillinstallmyselflater"
+
+/** Only a device that can install Linux asks for a deliberate opt-out. */
+@Composable
+private fun linuxSkipAction(unsupported: Boolean, onSkip: () -> Unit): () -> Unit {
+    if (unsupported) return onSkip
+    var open by rememberSaveable { mutableStateOf(false) }
+    if (open) {
+        var typed by rememberSaveable { mutableStateOf("") }
+        val copy = L.onboarding.linuxSetup
+        AlertDialog(
+            onDismissRequest = { open = false },
+            icon = { Icon(Icons.Outlined.WarningAmber, null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text(copy.skipTitle) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(copy.skipWarning)
+                    Text(copy.skipInstructions)
+                    Text(SKIP_LINUX_PHRASE, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        label = { Text(copy.skipInput) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = typed == SKIP_LINUX_PHRASE,
+                    onClick = {
+                        if (open && typed == SKIP_LINUX_PHRASE) {
+                            open = false
+                            onSkip()
+                        }
+                    }
+                ) { Text(copy.skipConfirm) }
+            },
+            dismissButton = { Button(onClick = { open = false }) { Text(copy.keepSetup) } }
+        )
+    }
+    return { open = true }
+}
 
 private fun LocalInstallerState.isInstalling() =
     this is LocalInstallerState.Downloading || this is LocalInstallerState.Extracting ||
-        this is LocalInstallerState.Configuring || this is LocalInstallerState.Verifying
+        this is LocalInstallerState.Configuring || this is LocalInstallerState.Verifying ||
+        (this is LocalInstallerState.Packages && running)
 
 /**
- * The setup's Linux step: how to install AntiGem's Linux (the full environment from GitHub or Hugging Face, a minimal
- * base, a ZIP file, or the Ubuntu chroot on rooted phones), its progress, and the result.
- *
- * Skipping is only offered before the install starts (and after it failed): while it installs the page has no buttons
- * at all, and Back only says to wait. It ends with a clear "installed" page (every step ticked) and a Next button.
- * A 32-bit phone gets its own page instead (nothing can be installed there).
+ * Install the official Termux base, choose packages, restore an archive or open Ubuntu setup.
+ * Back waits during extraction and automatic commands. Ctrl+C in the terminal returns control to the user.
  *
  * [standalone]: shown on its own after the setup (someone who installed nothing yet), so the last button opens the
  * app instead of naming the next step.
@@ -162,8 +206,12 @@ internal fun LinuxSetupStep(
             } else null
         )
     }
+    LaunchedEffect(Unit) { LocalEnvironmentManager.resumeSetup(context) }
+    var terminalOpen by rememberSaveable { mutableStateOf(false) }
     val installing = installerState.isInstalling()
-    LaunchedEffect(installing) { onInstallingChange(installing) }
+    val packagesPending = installerState is LocalInstallerState.Packages
+    val locked = installing || packagesPending
+    LaunchedEffect(locked) { onInstallingChange(locked) }
 
     // the screen stays on while installing
     val activity = (context as? android.app.Activity) ?: ((context as? android.content.ContextWrapper)?.baseContext as? android.app.Activity)
@@ -173,16 +221,13 @@ internal fun LinuxSetupStep(
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    // nothing can stop or leave an install halfway: Back only says so
-    BackHandler(enabled = installing) {
-        AppToastHelper.showToast(L.onboarding.linuxSetup.installingWait)
+    // Back hides the terminal dialog first. The running installation stays on screen.
+    BackHandler(enabled = locked) {
+        AppToastHelper.showToast(if (installing) L.onboarding.linuxSetup.installingWait else L.onboarding.linuxSetup.finishTools)
     }
 
-    var source by rememberSaveable { mutableStateOf(SourceKind.FULL) }
+    var source by rememberSaveable { mutableStateOf(SourceKind.OFFICIAL) }
     var zipUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var mirror by rememberSaveable { mutableStateOf(RootfsMirror.GITHUB) }
-    // the site of the last full download started here (null: the last install was something else)
-    var lastMirror by rememberSaveable { mutableStateOf<RootfsMirror?>(null) }
     var showChrootSetup by remember { mutableStateOf(false) }
 
     val zipPicker = rememberFilePickerLauncher(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -192,30 +237,13 @@ internal fun LinuxSetupStep(
         }
     }
 
-    fun installFull() {
-        lastMirror = mirror
-        LocalEnvironmentManager.launchInstall(context, authPreferences, BootstrapSource.Auto(mirror))
-    }
-
-    fun installSelected(fallbackToFull: Boolean) {
-        when (source) {
-            SourceKind.FULL -> installFull()
-            SourceKind.MINIMAL -> {
-                lastMirror = null
-                LocalEnvironmentManager.launchInstall(context, authPreferences, BootstrapSource.BaseMinimum)
-            }
-            SourceKind.ZIP -> {
-                val uri = zipUri
-                when {
-                    uri != null -> {
-                        lastMirror = null
-                        LocalEnvironmentManager.launchInstall(context, authPreferences, BootstrapSource.LocalZipUri(Uri.parse(uri)))
-                    }
-                    fallbackToFull -> installFull()
-                    else -> zipPicker.launch("*/*")
-                }
-            }
+    fun installSelected() {
+        val request = when (source) {
+            SourceKind.OFFICIAL -> BootstrapSource.Official
+            SourceKind.ZIP -> zipUri?.let { BootstrapSource.LocalZipUri(Uri.parse(it)) }
+                ?: return zipPicker.launch("*/*")
         }
+        LocalEnvironmentManager.launchInstall(context, authPreferences, request)
     }
 
     if (showChrootSetup) {
@@ -229,15 +257,18 @@ internal fun LinuxSetupStep(
     }
 
     val state = installerState
+    if (terminalOpen) PackageTerminal(state, authPreferences) { terminalOpen = false }
     val phase = when {
         unsupported -> LinuxPhase.UNSUPPORTED
+        state is LocalInstallerState.Packages -> LinuxPhase.PACKAGES
         readyAs != null || state is LocalInstallerState.Success -> LinuxPhase.DONE
         installing -> LinuxPhase.INSTALLING
         state is LocalInstallerState.Error -> LinuxPhase.ERROR
-        state is LocalInstallerState.Discovering -> LinuxPhase.FINDING
-        state is LocalInstallerState.AwaitingConfirmation -> LinuxPhase.CONFIRM
         else -> LinuxPhase.PICK
     }
+    val canSkip = phase == LinuxPhase.PICK || phase == LinuxPhase.ERROR
+    val requestSkip: () -> Unit = if (canSkip) linuxSkipAction(unsupported, onSkip) else ({})
+    BackHandler(enabled = standalone && canSkip && !unsupported, onBack = requestSkip)
     // a short "done" buzz the moment the install finishes
     OnBecameTrue(phase == LinuxPhase.DONE) { confirmHaptic(view) }
 
@@ -259,25 +290,22 @@ internal fun LinuxSetupStep(
                 bottom = {
                     SetupPrimaryButton(
                         text = when (source) {
-                            SourceKind.FULL -> L.onboarding.linuxSetup.installSize(LocalEnvironmentManager.ROOTFS_SIZE_LABEL)
-                            SourceKind.MINIMAL -> L.settings.fullScreenLocalToolsInstaller.installMinimal33Mb
+                            SourceKind.OFFICIAL -> L.onboarding.linuxSetup.installSize(LocalEnvironmentManager.BOOTSTRAP_SIZE_LABEL)
                             SourceKind.ZIP -> if (zipUri != null) L.settings.fullScreenLocalToolsInstaller.installFromZip
                             else L.settings.fullScreenLocalToolsInstaller.chooseAZipFile
                         },
                         icon = Icons.Default.Download,
-                        onClick = { installSelected(fallbackToFull = false) }
+                        onClick = { installSelected() }
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SetupTextButton(L.onboarding.linuxSetup.useServerOrPc, onServerOrPc, Modifier.weight(1f))
-                        SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, onSkip, Modifier.weight(1f))
+                        SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, requestSkip, Modifier.weight(1f))
                     }
                 }
             ) {
                 SourcePicker(
                     selected = source,
                     zipName = zipUri?.substringAfterLast('/'),
-                    mirror = mirror,
-                    onSelectMirror = { mirror = it },
                     onSelect = { source = it },
                     onPickZip = { zipPicker.launch("*/*") },
                     onOpenChroot = { showChrootSetup = true }
@@ -286,53 +314,12 @@ internal fun LinuxSetupStep(
                 DeviceInfoLine()
             }
 
-            LinuxPhase.FINDING -> SetupPage(
-                icon = Icons.Outlined.CloudDownload,
-                title = L.settings.fullScreenLocalToolsInstaller.findingTheLatestRelease,
-                subtitle = L.settings.fullScreenLocalToolsInstaller.checkingForTheLatestVerifiedArchive,
-                bottom = { SetupTextButton(L.common.cancel, { LocalEnvironmentManager.resetState() }) }
-            ) {
-                SetupCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                        Spacer(Modifier.width(14.dp))
-                        Text((state as? LocalInstallerState.Discovering)?.message.orEmpty(), fontSize = 14.sp, color = AppColors.onBackground)
-                    }
-                }
+            LinuxPhase.PACKAGES -> if (state is LocalInstallerState.Packages) {
+                PackageSetupPage(state, authPreferences, { terminalOpen = true })
             }
 
-            LinuxPhase.CONFIRM -> {
-                val info = (state as? LocalInstallerState.AwaitingConfirmation)?.packageInfo
-                SetupPage(
-                    icon = Icons.Outlined.CloudDownload,
-                    title = L.settings.fullScreenLocalToolsInstaller.readyToInstall,
-                    subtitle = L.settings.fullScreenLocalToolsInstaller.reviewTheDetailsAndConfirm,
-                    bottom = {
-                        SetupPrimaryButton(
-                            text = L.settings.fullScreenLocalToolsInstaller.confirmInstall,
-                            icon = Icons.Default.Download,
-                            enabled = info != null,
-                            onClick = {
-                                info?.let { LocalEnvironmentManager.launchInstall(context, authPreferences, BootstrapSource.DirectUrl(it.url)) }
-                            }
-                        )
-                        SetupTextButton(L.settings.fullScreenLocalToolsInstaller.changeSource, { LocalEnvironmentManager.resetState() })
-                    }
-                ) {
-                    if (info != null) SetupCard {
-                        DetailRow(L.settings.fullScreenLocalToolsInstaller.release, info.releaseTag)
-                        DetailRow(L.settings.fullScreenLocalToolsInstaller.architecture, info.arch, MaterialTheme.colorScheme.primary)
-                        DetailRow(L.settings.fullScreenLocalToolsInstaller.downloadSize, info.sizeFormatted, AppColors.success)
-                        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = AppColors.border.copy(alpha = 0.5f))
-                        Text(info.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = AppColors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-
-            // no buttons while it installs: it can't be skipped or sent to the background halfway
             LinuxPhase.INSTALLING -> SetupPage(
-                icon = null,
-                hero = { InstallingHero() },
+                icon = Icons.Outlined.Terminal,
                 title = L.settings.fullScreenLocalToolsInstaller.installing,
                 subtitle = L.onboarding.linuxSetup.installingSubtitle,
                 bottom = null
@@ -340,12 +327,12 @@ internal fun LinuxSetupStep(
                 InstallSteps(state, done = false)
                 if (installerLogs.isNotEmpty()) {
                     Spacer(Modifier.height(14.dp))
-                    InstallerLog(installerLogs)
+                    InstallationLog(installerLogs, 0L, installing)
                 }
             }
 
             LinuxPhase.DONE -> {
-                val chroot = readyAs == FirstSetup.Linux.CHROOT
+                val chroot = readyAs == FirstSetup.Linux.CHROOT && authPreferences.isChrootModeSync()
                 SetupPage(
                     icon = null,
                     hero = { AnimatedCheckMark(size = 96.dp, color = AppColors.success) },
@@ -355,11 +342,15 @@ internal fun LinuxSetupStep(
                         SetupPrimaryButton(
                             text = if (standalone) L.settings.fullScreenLocalToolsInstaller.continueToAntigem else L.onboarding.linuxSetup.nextAgents,
                             icon = Icons.AutoMirrored.Filled.ArrowForward,
-                            onClick = { onDone(readyAs ?: FirstSetup.Linux.INSTALLED) }
+                            onClick = { onDone(if (chroot) FirstSetup.Linux.CHROOT else FirstSetup.Linux.INSTALLED) }
                         )
                     }
                 ) {
                     if (!chroot) InstallSteps(state, done = true)
+                    if (!chroot && TermuxPackages.terminal.value != null) {
+                        Spacer(Modifier.height(12.dp))
+                        SetupTextButton(L.settings.rea.showTerminal, { terminalOpen = true }, icon = Icons.Outlined.Terminal)
+                    }
                     (state as? LocalInstallerState.Success)?.totalDiskUsageFormatted?.takeIf { it.isNotBlank() }?.let { used ->
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -373,31 +364,16 @@ internal fun LinuxSetupStep(
             }
 
             LinuxPhase.ERROR -> {
-                val failedMirror = lastMirror
                 SetupPage(
                     icon = Icons.Outlined.ErrorOutline,
                     tint = AppColors.danger,
                     title = L.settings.fullScreenLocalToolsInstaller.setupDidntFinish,
-                    subtitle = when {
-                        failedMirror != null && LocalEnvironmentManager.ROOTFS_MIRRORS.size > 1 -> L.settings.fullScreenLocalToolsInstaller.tryAgainSwitchToTheOther
-                        failedMirror != null -> L.settings.fullScreenLocalToolsInstaller.tryAgainOrOpenTheDownload
-                        else -> L.settings.fullScreenLocalToolsInstaller.youCanTryAgainOrInstall
-                    },
+                    subtitle = L.settings.fullScreenLocalToolsInstaller.youCanTryAgainOrInstall,
                     bottom = {
-                        if (failedMirror != null) {
-                            // the full download failed: the same site again, or the other one
-                            MirrorChooser(selected = mirror, onSelect = { mirror = it })
-                            SetupPrimaryButton(
-                                text = if (mirror == failedMirror) L.common.tryAgain else L.settings.fullScreenLocalToolsInstaller.downloadFromLabel(mirror.label),
-                                icon = if (mirror == failedMirror) Icons.Default.Refresh else Icons.Default.Download,
-                                onClick = { installFull() }
-                            )
-                        } else {
-                            SetupPrimaryButton(L.common.tryAgain, { installSelected(fallbackToFull = true) }, icon = Icons.Default.Refresh)
-                        }
+                        SetupPrimaryButton(L.common.tryAgain, { installSelected() }, icon = Icons.Default.Refresh)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SetupTextButton(L.settings.fullScreenLocalToolsInstaller.changeSource, { LocalEnvironmentManager.resetState() }, Modifier.weight(1f))
-                            SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, onSkip, Modifier.weight(1f))
+                            SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, requestSkip, Modifier.weight(1f))
                         }
                     }
                 ) {
@@ -412,7 +388,7 @@ internal fun LinuxSetupStep(
                     }
                     if (installerLogs.isNotEmpty()) {
                         Spacer(Modifier.height(14.dp))
-                        InstallerLog(installerLogs)
+                        InstallationLog(installerLogs, 0L, installing)
                     }
                 }
             }
@@ -465,6 +441,7 @@ internal fun ServerOrPcStep(
 ) {
     val context = LocalContext.current
     var choice by rememberSaveable { mutableStateOf<FirstSetup.Linux?>(null) }
+    val requestSkip = linuxSkipAction(unsupported, onSkip)
     SetupPage(
         icon = Icons.Outlined.Dns,
         title = L.onboarding.linuxSetup.serverTitle,
@@ -479,7 +456,7 @@ internal fun ServerOrPcStep(
                 enabled = choice != null,
                 onClick = { choice?.let(onChoose) }
             )
-            SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, onSkip)
+            SetupTextButton(L.settings.fullScreenLocalToolsInstaller.skipForNow, requestSkip)
         }
     ) {
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -591,45 +568,33 @@ fun LinuxInstallScreen(authPreferences: AuthPreferences, onFinished: (FirstSetup
 
 // ------------------------------------------------------------------ pieces
 
-/** The install's icon with a ring turning round it. */
-@Composable
-private fun InstallingHero() {
-    Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(92.dp).clearAndSetSemantics { },
-            strokeWidth = 3.dp,
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-        )
-        HeroIcon(Icons.Outlined.Terminal, MaterialTheme.colorScheme.primary, size = 72)
-    }
-}
-
 @Composable
 private fun SourcePicker(
     selected: SourceKind,
     zipName: String?,
-    mirror: RootfsMirror,
-    onSelectMirror: (RootfsMirror) -> Unit,
     onSelect: (SourceKind) -> Unit,
     onPickZip: () -> Unit,
     onOpenChroot: () -> Unit
 ) {
     // the other ways stay folded unless one of them is picked
-    var others by rememberSaveable { mutableStateOf(selected != SourceKind.FULL) }
+    var others by rememberSaveable { mutableStateOf(selected != SourceKind.OFFICIAL) }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ChoiceCard(
             icon = Icons.Outlined.CloudDownload,
-            title = L.settings.fullScreenLocalToolsInstaller.fullEnvironment,
-            tag = L.onboarding.linuxSetup.recommendedTag(LocalEnvironmentManager.ROOTFS_SIZE_LABEL),
-            description = L.settings.fullScreenLocalToolsInstaller.verifiedRootfsWithTheToolsAnd,
-            selected = selected == SourceKind.FULL,
-            onClick = { onSelect(SourceKind.FULL) },
+            title = L.onboarding.packages.official,
+            tag = L.onboarding.linuxSetup.recommendedTag(LocalEnvironmentManager.BOOTSTRAP_SIZE_LABEL),
+            description = L.onboarding.packages.source,
+            selected = selected == SourceKind.OFFICIAL,
+            onClick = { onSelect(SourceKind.OFFICIAL) },
             modifier = Modifier.staggerIn(2)
         ) {
-            // where it comes from: GitHub or Hugging Face (the same verified file on both)
-            AnimatedVisibility(visible = selected == SourceKind.FULL) {
-                Column(Modifier.padding(top = 12.dp)) { MirrorChooser(selected = mirror, onSelect = onSelectMirror) }
+            val uriHandler = LocalUriHandler.current
+            AnimatedVisibility(visible = selected == SourceKind.OFFICIAL) {
+                SetupTextButton(
+                    L.onboarding.packages.releases,
+                    { runCatching { uriHandler.openUri(TermuxBootstrap.RELEASES) } },
+                    Modifier.padding(top = 12.dp).fillMaxWidth(), Icons.Outlined.OpenInNew
+                )
             }
         }
         Row(
@@ -654,14 +619,6 @@ private fun SourcePicker(
         }
         AnimatedVisibility(visible = others, enter = expandVertically(tween(280, easing = EnterEasing)) + fadeIn(), exit = shrinkVertically(tween(200)) + fadeOut()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ChoiceCard(
-                    icon = Icons.Outlined.Bolt,
-                    title = L.settings.fullScreenLocalToolsInstaller.minimal,
-                    tag = "~33 MB",
-                    description = L.settings.fullScreenLocalToolsInstaller.cleanTermuxBaseForGetbootstraparchCore(LocalEnvironmentManager.getBootstrapArch()),
-                    selected = selected == SourceKind.MINIMAL,
-                    onClick = { onSelect(SourceKind.MINIMAL) }
-                )
                 ChoiceCard(
                     icon = Icons.Outlined.Storage,
                     title = L.common.ubuntuChrootRoot,
@@ -698,48 +655,6 @@ private fun SourcePicker(
                                 )
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * GitHub | Hugging Face: where the full rootfs is downloaded from (the same verified zip on both). The ↗ on each opens
- * that site's page, where the zip can be downloaded by hand and installed with "From a ZIP file".
- */
-@Composable
-private fun MirrorChooser(selected: RootfsMirror, onSelect: (RootfsMirror) -> Unit) {
-    val uriHandler = LocalUriHandler.current
-    val accent = MaterialTheme.colorScheme.primary
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().selectableGroup()) {
-        LocalEnvironmentManager.ROOTFS_MIRRORS.forEach { m ->
-            val isSelected = m == selected
-            Surface(
-                onClick = { onSelect(m) },
-                shape = RoundedCornerShape(18.dp),
-                color = if (isSelected) accent.copy(alpha = .12f) else Color.Transparent,
-                border = if (isSelected) BorderStroke(1.dp, accent) else null,
-                modifier = Modifier.weight(1f).setupGlass(18).semantics { this.selected = isSelected; role = Role.RadioButton }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
-                    Text(
-                        m.label,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) accent else AppColors.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { runCatching { uriHandler.openUri(LocalEnvironmentManager.rootfsPage(m)) } }, modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(36.dp)) {
-                        Icon(
-                            Icons.Outlined.OpenInNew,
-                            contentDescription = L.settings.fullScreenLocalToolsInstaller.openTheLabelDownloadPage(m.label),
-                            tint = if (isSelected) accent else AppColors.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
                 }
             }
@@ -823,10 +738,12 @@ private fun InstallSteps(state: LocalInstallerState, done: Boolean) {
             StepRow(index = i, title = title, done = i < active, current = i == active, last = i == titles.lastIndex) {
                 when (state) {
                     is LocalInstallerState.Downloading -> {
-                        StepProgress(state.progressFraction)
+                        if (state.totalBytes > 0) StepProgress(state.progressFraction)
+                        else LinearProgressIndicator(Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                             Text(
-                                "${LocalEnvironmentManager.formatFileSize(state.bytesDownloaded)} / ${LocalEnvironmentManager.formatFileSize(state.totalBytes)}",
+                                if (state.totalBytes > 0) "${LocalEnvironmentManager.formatFileSize(state.bytesDownloaded)} / ${LocalEnvironmentManager.formatFileSize(state.totalBytes)}"
+                                else state.currentPackageName,
                                 fontSize = 12.sp,
                                 color = AppColors.textSecondary,
                                 modifier = Modifier.weight(1f)
@@ -851,7 +768,7 @@ private fun InstallSteps(state: LocalInstallerState, done: Boolean) {
 }
 
 @Composable
-private fun StepRow(index: Int, title: String, done: Boolean, current: Boolean, last: Boolean, detail: @Composable ColumnScope.() -> Unit) {
+internal fun StepRow(index: Int, title: String, done: Boolean, current: Boolean, last: Boolean, detail: @Composable ColumnScope.() -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val dot by animateColorAsState(
         when {
@@ -939,15 +856,6 @@ private fun StepDetail(text: String, mono: Boolean = false) {
 }
 
 @Composable
-private fun DetailRow(label: String, value: String, valueColor: Color = AppColors.onBackground) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) { }) {
-        Text(label, fontSize = 13.sp, color = AppColors.textSecondary, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = valueColor)
-    }
-}
-
-/** This device's CPU facts, in one quiet line (they decide which archive fits). */
-@Composable
 private fun DeviceInfoLine() {
     val hw = remember { LocalEnvironmentManager.getDeviceHardwareInfo() }
     val va = when (hw.vaBits) {
@@ -969,61 +877,6 @@ private fun DeviceInfoLine() {
             Box(Modifier.size(6.dp).clip(CircleShape).background(color))
             Spacer(Modifier.width(5.dp))
             Text(label, fontSize = 12.sp, color = AppColors.textSecondary)
-        }
-    }
-}
-
-/** The installer's log, folded under "Show details". */
-@Composable
-private fun InstallerLog(lines: List<String>) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    LaunchedEffect(lines.size, expanded) {
-        if (expanded && lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1)
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .setupGlass(24)
-                .heightIn(min = 48.dp)
-                .semantics { stateDescription = if (expanded) L.components.a11y.expanded else L.components.a11y.collapsed }
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (expanded) L.settings.fullScreenLocalToolsInstaller.hideDetails else L.settings.fullScreenLocalToolsInstaller.showDetails,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = AppColors.textSecondary
-            )
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = AppColors.textSecondary, modifier = Modifier.size(18.dp))
-        }
-        AnimatedVisibility(visible = expanded) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-                    .heightIn(min = 80.dp, max = 220.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(AppColors.terminalBg)
-                    .padding(12.dp)
-            ) {
-                items(lines) { line ->
-                    Text(
-                        line,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 14.sp,
-                        color = when {
-                            line.contains("⚠") || line.contains("Fail") || line.contains("Error") -> AppColors.danger
-                            line.contains("✓") || line.contains("Success") || line.contains("ready") || line.contains("Extracted") -> AppColors.success
-                            else -> AppColors.onTerminal(AppColors.editorText)
-                        }
-                    )
-                }
-            }
         }
     }
 }

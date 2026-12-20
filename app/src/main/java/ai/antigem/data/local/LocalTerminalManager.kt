@@ -101,7 +101,9 @@ class LocalPtySession(
     /** Arguments for /system/bin/sh as they are (the Ubuntu chroot's bridge-log view); null: the normal shell. */
     val rawShellArgs: Array<String>? = null,
     /** The runtime already prepared off the main thread for this session, if any. */
-    preparedForChroot: Boolean? = null
+    preparedForChroot: Boolean? = null,
+    /** A new Termux installation must never run pkg in the previously selected Ubuntu runtime. */
+    private val forceTermux: Boolean = false
 ) : TerminalSessionClient {
     private val TAG = "AntiGemTerminal"
 
@@ -169,7 +171,7 @@ class LocalPtySession(
             TAG,
             "[$id] Initializing session: name=$name, isSsh=$isSsh, winIdx=$tmuxWindowIndex, paneId=$initialPaneId, dir=$workingDirectory"
         )
-        val isChroot = !isSsh && (rawShellArgs != null || ai.antigem.data.local.chroot.ChrootManager.isActive(context))
+        val isChroot = !forceTermux && !isSsh && (rawShellArgs != null || ai.antigem.data.local.chroot.ChrootManager.isActive(context))
         if (isSsh || preparedForChroot != isChroot) prepareRuntime(context, termux = !isSsh && !isChroot)
         if (isSsh) {
             val safeCwd = context.filesDir.absolutePath
@@ -293,7 +295,10 @@ class LocalPtySession(
                 val requestedCwd = LocalEnvironmentManager.normalizeTermuxPath(context, workingDirectory)
                 val cwd = if (File(requestedCwd).exists()) requestedCwd else home
                 val shellArgs = if (!initialCommand.isNullOrBlank()) {
-                    if (execShellAfterCommand) {
+                    if (forceTermux && forceShell == "bash") {
+                        // Setup owns its PATH and traps, even when a previous home contains a login script.
+                        arrayOf("bash", "--noprofile", "--norc", "-c", initialCommand)
+                    } else if (execShellAfterCommand) {
                         arrayOf(processName, "-c", "$initialCommand; exec $shellBinary")
                     } else {
                         arrayOf(processName, "-c", initialCommand)

@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -134,7 +135,11 @@ internal fun WelcomeStep(updateInfo: AppUpdateInfo?, onOpenUpdate: () -> Unit, o
             modifier = Modifier.padding(horizontal = 6.dp).staggerIn(1)
         )
         Spacer(Modifier.height(24.dp))
-        Column(Modifier.fillMaxWidth().staggerIn(2).chatGlass(SetupShape).padding(16.dp)) {
+        Column(
+            Modifier.fillMaxWidth().staggerIn(2)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SetupShape)
+                .padding(16.dp)
+        ) {
             FeatureRow(Icons.Outlined.SmartToy, L.onboarding.steps.featureAgentsTitle, L.onboarding.steps.featureAgentsText)
             Spacer(Modifier.height(14.dp))
             FeatureRow(Icons.Outlined.Terminal, L.onboarding.steps.featureLinuxTitle, L.onboarding.steps.featureLinuxText)

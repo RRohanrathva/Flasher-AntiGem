@@ -1,28 +1,18 @@
 package ai.antigem.data.local
 
-import ai.antigem.i18n.L
-
-data class DiscoveredPackageInfo(
-    val url: String,
-    val releaseTag: String,
-    val assetName: String,
-    val arch: String,
-    val sizeBytes: Long,
-    val sizeFormatted: String,
-    val packageName: String
-)
-
 sealed class LocalInstallerState {
     object Idle : LocalInstallerState()
 
-    data class Discovering(
-        val message: String = L.local.installerState.searchingGithubForCompatibleTermux
-    ) : LocalInstallerState()
+    data class Packages(
+        val tag: String,
+        val selected: Set<TermuxTool> = TermuxTool.recommended,
+        val step: PackageStep? = null,
+        val error: String? = null,
+        val retry: Boolean = false
+    ) : LocalInstallerState() {
+        val running get() = step != null && error == null
+    }
 
-    data class AwaitingConfirmation(
-        val packageInfo: DiscoveredPackageInfo
-    ) : LocalInstallerState()
-    
     data class Downloading(
         val bytesDownloaded: Long,
         val totalBytes: Long,

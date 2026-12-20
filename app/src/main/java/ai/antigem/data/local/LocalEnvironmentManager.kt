@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import ai.antigem.R
@@ -19,8 +20,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
 import org.apache.commons.compress.archivers.ar.ArArchiveEntry
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -46,60 +45,21 @@ data class DeviceHardwareInfo(
     val supportedAbis: List<String>
 )
 
-/** Where the full rootfs zip is downloaded from (the same file on both). */
-enum class RootfsMirror(val label: String) {
-    GITHUB("GitHub"),
-    HUGGING_FACE("Hugging Face")
-}
-
 sealed class BootstrapSource {
-    /** The full rootfs from [mirror]. `BootstrapSource.Auto` on its own is the companion: GitHub. */
-    open class Auto(val mirror: RootfsMirror = RootfsMirror.GITHUB) : BootstrapSource() {
-        companion object Default : Auto()
-    }
-    object BaseMinimum : BootstrapSource()
-    data class DirectUrl(val url: String) : BootstrapSource()
+    data object Official : BootstrapSource()
     data class LocalZipUri(val uri: android.net.Uri) : BootstrapSource()
 }
 
 object LocalEnvironmentManager {
 
     private const val TAG = "LocalEnvironmentManager"
-    private const val BOOTSTRAP_VERSION = "2026.08"
     // Minimum 10 MB required for a real Termux bootstrap archive
     private const val MIN_BOOTSTRAP_SIZE_BYTES = 10 * 1024 * 1024L
     /** Unpacked size per archive byte, for an archive whose unpacked size can't be read (the rootfs ZIPs are ~3.1). */
     private const val UNPACK_RATIO = 3.2
     private val ENV_LABEL get() = L.local.environmentManager.theLinuxEnvironment
 
-    /** The full rootfs is per CPU: arm64 (GitHub + Hugging Face) and x86_64 (GitHub only for now), both in rootfs-v2. */
-    private val IS_X86_64: Boolean = ai.antigem.BuildConfig.TARGET_ABI == "x86_64"
-    const val HARDCODED_ROOTFS_TAG = "rootfs-v2"
-    val HARDCODED_ROOTFS_ASSET: String = if (IS_X86_64) "bootrapz_x86_64_2026-11-20.zip" else "bootrapz_2026-11-19.zip"
-    val HARDCODED_ROOTFS_URL: String = "https://github.com/antigem/antigem/releases/download/$HARDCODED_ROOTFS_TAG/$HARDCODED_ROOTFS_ASSET"
-    val HARDCODED_ROOTFS_SIZE_BYTES: Long = if (IS_X86_64) 419_473_812L else 400_054_861L
-    /**
-     * sha256 of [HARDCODED_ROOTFS_ASSET] (GitHub's digest of the release asset; the Hugging Face copy is the same file).
-     * A download that differs is refused: TLS alone would trust whoever controls either account.
-     */
-    val HARDCODED_ROOTFS_SHA256: String =
-        if (IS_X86_64) "efa5a6a098548444e7bc33e5e78bafa4389c27e923a4b9546c7ed5f119890e3b"
-        else "1fbf9c908375184a8c33c1ea6defbe9f74291488efee74f2760a08604a6f354b"
-    /** The download size the installers show for "Full environment". */
-    val ROOTFS_SIZE_LABEL: String = if (IS_X86_64) "~400 MB" else "~350 MB"
-    /** The mirrors that host this CPU's rootfs: the x86_64 one is only on GitHub. */
-    val ROOTFS_MIRRORS: List<RootfsMirror> = if (IS_X86_64) listOf(RootfsMirror.GITHUB) else RootfsMirror.values().toList()
-    const val HUGGINGFACE_ROOTFS_URL = "https://huggingface.co/datasets/santoshkurmi/rootfs-v2/resolve/main/bootrapz_2026-11-19.zip"
-    // pages where the user can download the same zip by hand (then install it with "From a ZIP file")
-    const val GITHUB_ROOTFS_PAGE = "https://github.com/antigem/antigem/releases/tag/rootfs-v2"
-    const val HUGGINGFACE_ROOTFS_PAGE = "https://huggingface.co/datasets/santoshkurmi/rootfs-v2/tree/main"
-
-    // a mirror without this CPU's rootfs (Hugging Face on x86_64) falls back to GitHub
-    private fun useHuggingFace(mirror: RootfsMirror) = mirror == RootfsMirror.HUGGING_FACE && mirror in ROOTFS_MIRRORS
-
-    fun rootfsUrl(mirror: RootfsMirror): String = if (useHuggingFace(mirror)) HUGGINGFACE_ROOTFS_URL else HARDCODED_ROOTFS_URL
-
-    fun rootfsPage(mirror: RootfsMirror): String = if (useHuggingFace(mirror)) HUGGINGFACE_ROOTFS_PAGE else GITHUB_ROOTFS_PAGE
+    const val BOOTSTRAP_SIZE_LABEL = "~35 MB"
 
     private const val NOTIFICATION_CHANNEL_ID = "antigem_bootstrap_install"
     private const val NOTIFICATION_ID = 4096
@@ -110,7 +70,7 @@ object LocalEnvironmentManager {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -312,6 +272,7 @@ object LocalEnvironmentManager {
 
     /** The Termux environment (bootstrap / rootfs in the app's files) is installed, whichever runtime is chosen. */
     fun isTermuxInstalled(context: Context): Boolean {
+        if (TermuxPackages.pending(context).exists()) return false
         val binDir = getBinDir(context)
         val homeDir = getHomeDir(context)
         return (binDir.exists() && binDir.isDirectory && (File(binDir, "sh").exists() || File(binDir, "dash").exists() || File(binDir, "bash").exists() || File(binDir, "busybox").exists())) &&
@@ -642,6 +603,7 @@ object LocalEnvironmentManager {
      * this is only a file check per package.
      */
     fun ensureDefaultPackages(context: Context) {
+        if (TermuxPackages.pending(context).exists()) return
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences("anti_gem_terminal_prefs", Context.MODE_PRIVATE)
         val prefixDir = getPrefixDir(appContext)
@@ -773,18 +735,9 @@ object LocalEnvironmentManager {
      */
     val GLIBC_SIGSYS_SHIM: String? = if (ai.antigem.BuildConfig.TARGET_ABI == "x86_64") "libantigem_sigsys.so" else null
 
-    fun getBootstrapArch(): String {
-        val abis = Build.SUPPORTED_ABIS ?: emptyArray()
-        for (abi in abis) {
-            when {
-                abi.startsWith("arm64") || abi.equals("aarch64", ignoreCase = true) -> return "aarch64"
-                abi.startsWith("armeabi") || abi.equals("arm", ignoreCase = true) -> return "arm"
-                abi.contains("x86_64") -> return "x86_64"
-                abi.contains("x86") || abi.equals("i686", ignoreCase = true) -> return "i686"
-            }
-        }
-        return "aarch64"
-    }
+    // Match the bundled bridge and glibc even on devices advertising several ABIs.
+    fun getBootstrapArch(): String =
+        if (ai.antigem.BuildConfig.TARGET_ABI == "x86_64") "x86_64" else "aarch64"
 
     fun getDeviceHardwareInfo(): DeviceHardwareInfo {
         val arch = getBootstrapArch()
@@ -842,7 +795,9 @@ object LocalEnvironmentManager {
         var size = 0L
         val files = dir.listFiles() ?: return 0L
         for (f in files) {
-            size += if (f.isDirectory) calculateDirectorySize(f) else f.length()
+            // Never descend into shared storage links or cycles in an existing home directory.
+            val entry = try { Os.lstat(f.absolutePath) } catch (_: Exception) { continue }
+            size += if (OsConstants.S_ISDIR(entry.st_mode)) calculateDirectorySize(f) else entry.st_size
         }
         return size
     }
@@ -860,119 +815,28 @@ object LocalEnvironmentManager {
         private set
 
     fun resetState() {
-        retrySource = null
-        _installerState.value = LocalInstallerState.Idle
+        val state = _installerState.value
+        if (state is LocalInstallerState.Error && _installerState.compareAndSet(state, LocalInstallerState.Idle)) {
+            retrySource = null
+        }
     }
 
-    suspend fun discoverBootstrapPackage(context: Context): DiscoveredPackageInfo? = withContext(Dispatchers.IO) {
-        val info = DiscoveredPackageInfo(
-            url = HARDCODED_ROOTFS_URL,
-            releaseTag = HARDCODED_ROOTFS_TAG,
-            assetName = HARDCODED_ROOTFS_ASSET,
-            arch = getBootstrapArch(),
-            sizeBytes = HARDCODED_ROOTFS_SIZE_BYTES,
-            sizeFormatted = ROOTFS_SIZE_LABEL,
-            packageName = context.packageName
-        )
-        _installerState.value = LocalInstallerState.AwaitingConfirmation(info)
-        info
+    /** Restore the package picker after process death only for a fully verified bootstrap. */
+    fun resumeSetup(context: Context) {
+        if (_installerState.value != LocalInstallerState.Idle) return
+        val pending = TermuxPackages.pending(context)
+        if (!pending.isFile) return
+        val tag = runCatching { pending.readText() }.getOrNull() ?: return
+        if (tag.startsWith("bootstrap-") && File(getBinDir(context), "bash").canExecute()) {
+            _installerState.compareAndSet(LocalInstallerState.Idle, LocalInstallerState.Packages(tag, retry = true))
+        }
     }
 
-    private fun resolveBootstrapUrls(arch: String): List<String> {
-        val urls = mutableListOf<String>()
-
-        // 1. Query GitHub API for latest release assets dynamically
-        try {
-            val apiRequest = Request.Builder()
-                .url("https://api.github.com/repos/termux/termux-packages/releases/latest")
-                .header("User-Agent", "GeminiApp-BootstrapInstaller/1.0")
-                .header("Accept", "application/vnd.github.v3+json")
-                .build()
-
-            httpClient.newCall(apiRequest).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyString = response.body?.string()
-                    if (!bodyString.isNullOrBlank()) {
-                        val json = JSONObject(bodyString)
-                        val assets = json.optJSONArray("assets")
-                        if (assets != null) {
-                            for (i in 0 until assets.length()) {
-                                val asset = assets.getJSONObject(i)
-                                val name = asset.optString("name", "")
-                                val downloadUrl = asset.optString("browser_download_url", "")
-                                if (name == "bootstrap-$arch.zip" && downloadUrl.isNotBlank()) {
-                                    urls.add(downloadUrl)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to query GitHub API latest release: ${e.message}")
-        }
-
-        // 2. Query GitHub API releases list if latest didn't yield assets
-        if (urls.isEmpty()) {
-            try {
-                val apiRequest = Request.Builder()
-                    .url("https://api.github.com/repos/termux/termux-packages/releases?per_page=5")
-                    .header("User-Agent", "GeminiApp-BootstrapInstaller/1.0")
-                    .header("Accept", "application/vnd.github.v3+json")
-                    .build()
-
-                httpClient.newCall(apiRequest).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val bodyString = response.body?.string()
-                        if (!bodyString.isNullOrBlank()) {
-                            val releases = JSONArray(bodyString)
-                            for (r in 0 until releases.length()) {
-                                val releaseObj = releases.getJSONObject(r)
-                                val assets = releaseObj.optJSONArray("assets") ?: continue
-                                for (i in 0 until assets.length()) {
-                                    val asset = assets.getJSONObject(i)
-                                    val name = asset.optString("name", "")
-                                    val downloadUrl = asset.optString("browser_download_url", "")
-                                    if (name == "bootstrap-$arch.zip" && downloadUrl.isNotBlank() && !urls.contains(downloadUrl)) {
-                                        urls.add(downloadUrl)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to query GitHub API releases list: ${e.message}")
-            }
-        }
-
-        // 3. Fallback known weekly release tags
-        val fallbackTags = listOf(
-            "bootstrap-2026.08.30-r1+apt.android-7",
-            "bootstrap-2026.08.23-r1+apt.android-7",
-            "bootstrap-2026.08.16-r1+apt.android-7",
-            "bootstrap-2026.08.09-r1+apt.android-7",
-            "bootstrap-2026.08.02-r1+apt.android-7",
-            "bootstrap-2026.07.26-r1+apt.android-7"
-        )
-        for (tag in fallbackTags) {
-            val encodedTag = tag.replace("+", "%2B")
-            val fallbackUrl = "https://github.com/termux/termux-packages/releases/download/$encodedTag/bootstrap-$arch.zip"
-            if (!urls.contains(fallbackUrl)) {
-                urls.add(fallbackUrl)
-            }
-        }
-
-        return urls
-    }
-
-    suspend fun installLocalEnvironment(
+    private suspend fun installLocalEnvironment(
         context: Context,
         authPreferences: AuthPreferences,
-        requestedSource: BootstrapSource = BootstrapSource.Auto
+        source: BootstrapSource
     ): Boolean = withContext(Dispatchers.IO) {
-        val source = requestedSource
-        retrySource = source
         val appContext = context.applicationContext
         val prefixDir = getPrefixDir(appContext)
         val binDir = getBinDir(appContext)
@@ -984,11 +848,8 @@ object LocalEnvironmentManager {
 
         val arch = getBootstrapArch()
 
-        clearLogs()
+        resetEnvironment(appContext, installing = true)
         log("Starting installation: arch=$arch, source=${source.javaClass.simpleName}")
-
-        // Ensure a clean slate by clearing any previous partial/broken install
-        resetEnvironment(appContext)
 
         // set once the old environment is deleted: from then on a failure for lack of space removes the half-unpacked one
         var unpackStarted = false
@@ -1005,11 +866,17 @@ object LocalEnvironmentManager {
             // Enough storage? The download has to fit next to the old environment; unpacking deletes that one first,
             // so its space counts as free there. A ZIP file or URL of unknown size is checked once it is here.
             val oldEnvBytes = if (prefixDir.exists()) calculateDirectorySize(prefixDir) else 0L
-            val expectedArchive = when (source) {
-                is BootstrapSource.Auto -> HARDCODED_ROOTFS_SIZE_BYTES
-                is BootstrapSource.BaseMinimum -> 35 * 1024 * 1024L
-                else -> 0L
-            }
+            val release = if (source == BootstrapSource.Official) {
+                log("Termux · ${TermuxBootstrap.RELEASES}")
+                try {
+                    TermuxBootstrap.latest(httpClient, arch)
+                } catch (e: Exception) {
+                    val reason = e.message ?: L.local.environmentManager.networkError
+                    log(reason)
+                    return@withContext failInstall(appContext, L.local.environmentManager.downloadFailedValue(reason))
+                }
+            } else null
+            val expectedArchive = release?.size ?: 0L
             if (expectedArchive > 0) {
                 val total = expectedArchive + (expectedArchive * UNPACK_RATIO).toLong() + StorageSpace.MARGIN_BYTES
                 val shortage = StorageSpace.shortage(appContext.filesDir, expectedArchive + StorageSpace.MARGIN_BYTES, ENV_LABEL)
@@ -1029,11 +896,14 @@ object LocalEnvironmentManager {
             var finalDownloadedSize = 0L
 
             when (source) {
-                is BootstrapSource.Auto -> {
-                    val targetUrl = rootfsUrl(source.mirror)
-                    val targetAsset = "$HARDCODED_ROOTFS_ASSET · ${source.mirror.label}"
-                    val targetSizeBytes = HARDCODED_ROOTFS_SIZE_BYTES
-                    val titlePrefix = "AntiGem Rootfs (${source.mirror.label})"
+                BootstrapSource.Official -> {
+                    requireNotNull(release)
+                    val targetUrl = release.url
+                    val targetAsset = release.asset
+                    val targetSizeBytes = release.size
+                    val titlePrefix = "Termux · ${release.tag}"
+                    log("GET $targetUrl")
+                    log("SHA-256 ${release.digest}")
 
                     _installerState.value = LocalInstallerState.Downloading(
                         bytesDownloaded = 0L,
@@ -1106,7 +976,7 @@ object LocalEnvironmentManager {
 
                             finalDownloadedSize = tempZipFile.length()
                             val gotSha = sha256.digest().joinToString("") { "%02x".format(it) }
-                            if (!gotSha.equals(HARDCODED_ROOTFS_SHA256, ignoreCase = true)) {
+                            if (finalDownloadedSize != release.size || !gotSha.equals(release.digest, ignoreCase = true)) {
                                 Log.w(TAG, "Rootfs sha256 mismatch from $targetUrl: $gotSha (${finalDownloadedSize} bytes)")
                                 tempZipFile.delete()
                                 val errorMsg = L.local.environmentManager.theDownloadedEnvironmentIsNotThe
@@ -1129,225 +999,6 @@ object LocalEnvironmentManager {
                         if (tempZipFile.exists()) tempZipFile.delete()
                         val errorMsg = if (StorageSpace.isOutOfSpace(e)) StorageSpace.outOfSpaceMessage(ENV_LABEL)
                             else L.local.environmentManager.downloadFailedValue(e.message ?: L.local.environmentManager.networkError)
-                        updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                        _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                        return@withContext false
-                    }
-                }
-
-                is BootstrapSource.BaseMinimum -> {
-                    _installerState.value = LocalInstallerState.Downloading(
-                        bytesDownloaded = 0L,
-                        totalBytes = 35 * 1024 * 1024L,
-                        progressFraction = 0.02f,
-                        speedText = L.local.environmentManager.findingPackage,
-                        currentPackageName = "bootstrap-$arch.zip"
-                    )
-                    updateInstallNotification(appContext, L.local.environmentManager.downloadingLinuxRootfs, L.local.environmentManager.findingBootstrapPackage, -1)
-
-                    val downloadUrls = resolveBootstrapUrls(arch)
-                    Log.d(TAG, "Resolved ${downloadUrls.size} candidate bootstrap download URLs for $arch")
-
-                    for ((index, url) in downloadUrls.withIndex()) {
-                        try {
-                            Log.d(TAG, "Trying download mirror [${index + 1}/${downloadUrls.size}]: $url")
-                            _installerState.value = LocalInstallerState.Downloading(
-                                bytesDownloaded = 0L,
-                                totalBytes = 35 * 1024 * 1024L,
-                                progressFraction = 0.05f,
-                                speedText = L.local.environmentManager.connectingMirrorValue(index + 1),
-                                currentPackageName = "bootstrap-$arch.zip"
-                            )
-                            updateInstallNotification(appContext, L.local.environmentManager.downloadingLinuxRootfs, L.local.environmentManager.connectingMirrorValue(index + 1), -1)
-
-                            val request = Request.Builder()
-                                .url(url)
-                                .header("User-Agent", "GeminiApp-LocalTerminal/${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64"}")
-                                .build()
-
-                            httpClient.newCall(request).execute().use { response ->
-                                if (!response.isSuccessful) {
-                                    Log.w(TAG, "Mirror returned HTTP ${response.code}: $url")
-                                    return@use
-                                }
-
-                                val body = response.body ?: return@use
-                                val contentLength = body.contentLength()
-                                if (contentLength in 1 until MIN_BOOTSTRAP_SIZE_BYTES) {
-                                    Log.w(TAG, "Rejected URL $url due to content length: $contentLength bytes (< 10 MB)")
-                                    return@use
-                                }
-
-                                val expectedTotal = if (contentLength > 0) contentLength else 35 * 1024 * 1024L
-                                var bytesReadTotal = 0L
-                                val startTime = System.currentTimeMillis()
-
-                                val buffer = ByteArray(64 * 1024)
-                                FileOutputStream(tempZipFile).use { outStream ->
-                                    body.byteStream().use { inStream ->
-                                        var read: Int
-                                        var lastUpdate = System.currentTimeMillis()
-                                        while (inStream.read(buffer).also { read = it } != -1) {
-                                            outStream.write(buffer, 0, read)
-                                            bytesReadTotal += read
-
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastUpdate > 120) {
-                                                val elapsedSec = (now - startTime) / 1000.0
-                                                val speed = if (elapsedSec > 0) bytesReadTotal / elapsedSec else 0.0
-                                                val speedFormatted = "${formatFileSize(speed.toLong())}/s"
-                                                val fraction = (bytesReadTotal.toFloat() / expectedTotal.toFloat()).coerceIn(0.05f, 0.95f)
-
-                                                _installerState.value = LocalInstallerState.Downloading(
-                                                    bytesDownloaded = bytesReadTotal,
-                                                    totalBytes = expectedTotal,
-                                                    progressFraction = fraction,
-                                                    speedText = speedFormatted,
-                                                    currentPackageName = "bootstrap-$arch.zip"
-                                                )
-                                                val pct = (fraction * 100).toInt()
-                                                updateInstallNotification(appContext, L.local.environmentManager.downloadingLinuxRootfsPct(pct), "$speedFormatted • bootstrap-$arch.zip", pct)
-                                                lastUpdate = now
-                                            }
-                                        }
-                                    }
-                                }
-
-                                finalDownloadedSize = tempZipFile.length()
-                                if (finalDownloadedSize >= MIN_BOOTSTRAP_SIZE_BYTES && validateArchiveIntegrity(tempZipFile)) {
-                                    downloadSucceeded = true
-                                } else {
-                                    tempZipFile.delete()
-                                }
-                            }
-
-                            if (downloadSucceeded) break
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Download attempt failed from $url: ${e.message}")
-                            if (tempZipFile.exists()) tempZipFile.delete()
-                            // another mirror would fill the storage the same way
-                            if (StorageSpace.isOutOfSpace(e)) return@withContext failInstall(appContext, StorageSpace.outOfSpaceMessage(ENV_LABEL))
-                        }
-                    }
-                }
-
-                is BootstrapSource.DirectUrl -> {
-                    val customUrl = source.url.trim()
-                    if (customUrl.isBlank() || !customUrl.startsWith("http")) {
-                        val errorMsg = L.local.environmentManager.invalidDownloadUrlPleaseProvideA
-                        updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                        _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                        return@withContext false
-                    }
-                    // a plain http:// rootfs can be swapped by anyone on the network: the environment would run it
-                    if (!customUrl.startsWith("https://", ignoreCase = true)) {
-                        val errorMsg = L.local.environmentManager.onlyHttpsDownloadLinksAreAccepted
-                        updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                        _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                        return@withContext false
-                    }
-
-                    _installerState.value = LocalInstallerState.Downloading(
-                        bytesDownloaded = 0L,
-                        totalBytes = 35 * 1024 * 1024L,
-                        progressFraction = 0.05f,
-                        speedText = L.local.environmentManager.connectingDirectUrl,
-                        currentPackageName = customUrl.substringAfterLast("/").take(30)
-                    )
-                    updateInstallNotification(appContext, L.local.environmentManager.downloadingLinuxRootfs, L.local.environmentManager.connectingDirectUrl, -1)
-
-                    try {
-                        val request = Request.Builder()
-                            .url(customUrl)
-                            .header("User-Agent", "GeminiApp-LocalTerminal/${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64"}")
-                            .build()
-
-                        httpClient.newCall(request).execute().use { response ->
-                            if (!response.isSuccessful) {
-                                val errorMsg = L.local.environmentManager.serverReturnedHttpCodeForCustomurl(response.code, customUrl)
-                                updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                                _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                                return@withContext false
-                            }
-
-                            val body = response.body
-                            if (body == null) {
-                                updateInstallNotification(appContext, L.local.environmentManager.installationFailed, L.local.environmentManager.emptyResponseBody, -2, ongoing = false, force = true)
-                                _installerState.value = LocalInstallerState.Error(errorMessage = L.local.environmentManager.emptyResponseBodyReceivedFromUrl, canRetry = true)
-                                return@withContext false
-                            }
-
-                            val contentLength = body.contentLength()
-                            val expectedTotal = if (contentLength > 0) contentLength else 35 * 1024 * 1024L
-                            var bytesReadTotal = 0L
-                            val startTime = System.currentTimeMillis()
-
-                            val buffer = ByteArray(64 * 1024)
-                            val sha256 = java.security.MessageDigest.getInstance("SHA-256")
-                            FileOutputStream(tempZipFile).use { outStream ->
-                                body.byteStream().use { inStream ->
-                                    var read: Int
-                                    var lastUpdate = System.currentTimeMillis()
-                                    while (inStream.read(buffer).also { read = it } != -1) {
-                                        outStream.write(buffer, 0, read)
-                                        sha256.update(buffer, 0, read)
-                                        bytesReadTotal += read
-
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUpdate > 120) {
-                                            val elapsedSec = (now - startTime) / 1000.0
-                                            val speed = if (elapsedSec > 0) bytesReadTotal / elapsedSec else 0.0
-                                            val speedFormatted = "${formatFileSize(speed.toLong())}/s"
-                                            val fraction = (bytesReadTotal.toFloat() / expectedTotal.toFloat()).coerceIn(0.05f, 0.95f)
-
-                                            _installerState.value = LocalInstallerState.Downloading(
-                                                bytesDownloaded = bytesReadTotal,
-                                                totalBytes = expectedTotal,
-                                                progressFraction = fraction,
-                                                speedText = speedFormatted,
-                                                currentPackageName = customUrl.substringAfterLast("/").take(25)
-                                            )
-                                            val pct = (fraction * 100).toInt()
-                                            updateInstallNotification(appContext, L.local.environmentManager.downloadingLinuxRootfsPct(pct), speedFormatted, pct)
-                                            lastUpdate = now
-                                        }
-                                    }
-                                }
-                            }
-                            finalDownloadedSize = tempZipFile.length()
-                            // AntiGem's own rootfs through this path gets the same pinned check as Auto
-                            if (customUrl == HARDCODED_ROOTFS_URL || customUrl == HUGGINGFACE_ROOTFS_URL) {
-                                val gotSha = sha256.digest().joinToString("") { "%02x".format(it) }
-                                if (!gotSha.equals(HARDCODED_ROOTFS_SHA256, ignoreCase = true)) {
-                                    Log.w(TAG, "Rootfs sha256 mismatch from $customUrl: $gotSha")
-                                    tempZipFile.delete()
-                                    val errorMsg = L.local.environmentManager.theDownloadedEnvironmentIsNotThe
-                                    updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                                    _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                                    return@withContext false
-                                }
-                            }
-                            if (finalDownloadedSize < MIN_BOOTSTRAP_SIZE_BYTES) {
-                                val errorMsg = L.local.environmentManager.downloadedFileFromUrlIsOnly(formatFileSize(finalDownloadedSize))
-                                tempZipFile.delete()
-                                updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                                _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                                return@withContext false
-                            }
-                            if (!validateArchiveIntegrity(tempZipFile)) {
-                                val errorMsg = L.local.environmentManager.downloadedFileIsNotAValid
-                                tempZipFile.delete()
-                                updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
-                                _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
-                                return@withContext false
-                            }
-                            downloadSucceeded = true
-                        }
-                    } catch (e: Exception) {
-                        val outOfSpace = StorageSpace.isOutOfSpace(e)
-                        if (outOfSpace) tempZipFile.delete()
-                        val errorMsg = if (outOfSpace) StorageSpace.outOfSpaceMessage(ENV_LABEL)
-                            else L.local.environmentManager.directDownloadFailedValue(e.localizedMessage ?: e.message)
                         updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
                         _installerState.value = LocalInstallerState.Error(errorMessage = errorMsg, canRetry = true)
                         return@withContext false
@@ -1505,6 +1156,7 @@ object LocalEnvironmentManager {
             )
             updateInstallNotification(appContext, L.local.environmentManager.extractingLinuxRootfs0, L.local.environmentManager.preparingDirectoryStructure, 0, force = true)
 
+            TermuxPackages.pending(appContext).writeText("extracting")
             // Reset target directory for a clean install
             if (prefixDir.exists()) {
                 prefixDir.deleteRecursively()
@@ -1806,15 +1458,16 @@ object LocalEnvironmentManager {
             tempZipFile.delete()
 
             // STEP 3: Configure Shell Profiles & Environment
-            log("Configuring shell profiles (.bashrc) and directory permissions...")
+            log("Configuring shell paths and directory permissions...")
             _installerState.value = LocalInstallerState.Configuring(
                 stepDescription = L.local.environmentManager.configuringShellProfilesPathsAnd,
                 progressFraction = 0.90f
             )
             updateInstallNotification(appContext, L.local.environmentManager.configuringLinuxEnvironment90, L.local.environmentManager.configuringPathsPermissionsAndShell, 90, force = true)
             
-            configureEnvironmentFiles(appContext, prefixDir, binDir, etcDir, homeDir, projectsDir)
-            repairIncompletePackages(appContext)
+            configureEnvironmentFiles(appContext, prefixDir, binDir, etcDir, homeDir, projectsDir,
+                restoring = source is BootstrapSource.LocalZipUri)
+            if (source is BootstrapSource.LocalZipUri) repairIncompletePackages(appContext)
 
             // STEP 4: Strict Verification
             _installerState.value = LocalInstallerState.Verifying(
@@ -1840,14 +1493,16 @@ object LocalEnvironmentManager {
                 return@withContext false
             }
 
-            log("Running verification test command in shell...")
+            log("$ echo GEMINI_LOCAL_TOOLS_OK && pwd && command -v bash")
             val testRes = executeCommand(
-                command = "echo 'GEMINI_LOCAL_TOOLS_OK' && pwd && which bash",
+                command = "echo 'GEMINI_LOCAL_TOOLS_OK' && pwd && command -v bash",
                 context = appContext
             )
             log("Verification output: ${testRes.output.trim()}")
 
-            if (!testRes.output.contains("GEMINI_LOCAL_TOOLS_OK")) {
+            if (testRes.exitCode != 0 || !testRes.output.contains("GEMINI_LOCAL_TOOLS_OK") ||
+                (release != null && (!File(binDir, "bash").canExecute() || !File(binDir, "pkg").canExecute()))
+            ) {
                 val errorMsg = L.local.environmentManager.shellVerificationTestFailedOutput(testRes.output)
                 log("❌ $errorMsg")
                 cleanupFailedInstall(appContext, authPreferences)
@@ -1859,34 +1514,12 @@ object LocalEnvironmentManager {
                 return@withContext false
             }
 
-            // Save installation state in preferences; the environment just installed becomes the phone's runtime
-            // (an Ubuntu chroot stays installed and can be chosen again in Settings → Where agents run).
-            // Coming from the chroot: its bridge outlives the app, so it is stopped (and its terminals closed) first
-            val wasChroot = authPreferences.isChrootModeSync()
-            if (wasChroot) {
-                log("Stopping the Ubuntu chroot's bridge: the agents move to AntiGem's built-in environment…")
-                runCatching { LocalServerManager.stopServerCompletely() }
-                runCatching { ai.antigem.data.local.chroot.ChrootManager.stopBridge(appContext) }
-                runCatching { LocalTerminalManager.closeAll() }
-            }
-            authPreferences.setEnvironmentType(ai.antigem.data.local.chroot.ChrootManager.ENV_TERMUX)
-            authPreferences.applyLocalRuntimeUrls(chroot = false)
-            authPreferences.setLocalToolsInstalled(true, BOOTSTRAP_VERSION)
-            authPreferences.setLocalToolsEnabled(true)
-            authPreferences.setTerminalToolEnabled(true)
-
-            retrySource = null
-            _installerState.value = LocalInstallerState.Success(
-                message = L.local.environmentManager.termuxLinuxEnvironmentVerifiedAnd,
-                prefixPath = prefixDir.absolutePath,
-                totalDiskUsageFormatted = getFormattedDiskSpace(appContext)
-            )
-            updateInstallNotification(appContext, L.local.environmentManager.installationComplete, L.local.environmentManager.termuxLinuxEnvironmentIsVerifiedAnd, 100, ongoing = false, force = true)
-            log("✅ Local environment ready and verified! Total space: ${getFormattedDiskSpace(appContext)}")
-            if (wasChroot && ai.antigem.data.agent.AgentPreferences.hasChosenSync(appContext)) {
-                LocalServerManager.startServer(appContext, forceRestart = true)
+            if (release != null) {
+                TermuxPackages.pending(appContext).writeText(release.tag)
+                updateInstallNotification(appContext, "", "", -2, ongoing = false, force = true)
+                _installerState.value = LocalInstallerState.Packages(release.tag)
             } else {
-                LocalTerminalManager.autoLaunchServerIfReady(appContext)
+                finishInstallation(appContext, authPreferences, "local-archive")
             }
             return@withContext true
 
@@ -1911,6 +1544,81 @@ object LocalEnvironmentManager {
         }
     }
 
+    private suspend fun finishInstallation(appContext: Context, authPreferences: AuthPreferences, version: String) {
+        // Save installation state in preferences; the environment just installed becomes the phone's runtime
+        // (an Ubuntu chroot stays installed and can be chosen again in Settings → Where agents run).
+        // Coming from the chroot: its bridge outlives the app, so it is stopped (and its terminals closed) first
+        val wasChroot = authPreferences.isChrootModeSync()
+        if (wasChroot) {
+            log("Stopping the Ubuntu chroot's bridge: the agents move to AntiGem's built-in environment…")
+            runCatching { LocalServerManager.stopServerCompletely() }
+            runCatching { ai.antigem.data.local.chroot.ChrootManager.stopBridge(appContext) }
+            runCatching { LocalTerminalManager.closeAll() }
+        }
+        val usage = getFormattedDiskSpace(appContext)
+        authPreferences.setEnvironmentType(ai.antigem.data.local.chroot.ChrootManager.ENV_TERMUX)
+        authPreferences.applyLocalRuntimeUrls(chroot = false)
+        authPreferences.setLocalToolsEnabled(true)
+        authPreferences.setTerminalToolEnabled(true)
+        check(TermuxPackages.pending(appContext).delete()) { L.local.environmentManager.installationError }
+        authPreferences.setLocalToolsInstalled(true, version)
+        retrySource = null
+        _installerState.value = LocalInstallerState.Success(
+            message = L.local.environmentManager.termuxLinuxEnvironmentVerifiedAnd,
+            prefixPath = getInstallPath(appContext),
+            totalDiskUsageFormatted = usage
+        )
+        updateInstallNotification(appContext, L.local.environmentManager.installationComplete, L.local.environmentManager.termuxLinuxEnvironmentIsVerifiedAnd, 100, ongoing = false, force = true)
+        log("✓ Local environment ready")
+        runCatching {
+            if (wasChroot && ai.antigem.data.agent.AgentPreferences.hasChosenSync(appContext)) {
+                LocalServerManager.startServer(appContext, forceRestart = true)
+            } else {
+                LocalTerminalManager.autoLaunchServerIfReady(appContext)
+            }
+        }.onFailure { Log.w(TAG, "Failed to start the local server", it) }
+    }
+
+    fun launchPackages(context: Context, prefs: AuthPreferences, plan: LocalInstallerState.Packages) {
+        if (plan.running || !plan.selected.containsAll(TermuxTool.required)) return
+        val app = context.applicationContext
+        val running = plan.copy(step = PackageStep.UPGRADE, error = null)
+        if (!_installerState.compareAndSet(plan, running)) return
+        managerScope.launch {
+            var current = running
+            fun step(next: PackageStep) {
+                current = running.copy(step = next)
+                _installerState.value = current
+                log(next.title)
+                updateInstallNotification(app, L.onboarding.packages.terminal, next.title, -1, force = true)
+            }
+            try {
+                TermuxPackages.run(app, plan, ::step)
+                step(PackageStep.FINISH)
+                ensureTermuxLoginPaths(app)
+                ensureZshDefaults(app)
+                TermuxRelocation.ensurePackageHooks(app)
+                if (TermuxTool.API in plan.selected) ensureTermuxApiDispatcher(app)
+                // Both choices were explicit. The legacy server-start job must respect opt-outs too.
+                app.getSharedPreferences("anti_gem_terminal_prefs", Context.MODE_PRIVATE).edit()
+                    .putBoolean(PREF_TERMUX_API_PACKAGE_INSTALLED, true)
+                    .putBoolean(PREF_RIPGREP_PACKAGE_INSTALLED, true).apply()
+                finishInstallation(app, prefs, plan.tag)
+            } catch (e: Exception) {
+                val message = if (StorageSpace.isOutOfSpace(e)) StorageSpace.outOfSpaceMessage(ENV_LABEL)
+                    else e.localizedMessage ?: L.local.environmentManager.installationError
+                log(message)
+                updateInstallNotification(app, "", "", -2, ongoing = false, force = true)
+                _installerState.value = current.copy(error = message, retry = true)
+            }
+        }
+    }
+
+    fun changePackages(plan: LocalInstallerState.Packages, selected: Set<TermuxTool>) {
+        if (plan.running || !selected.containsAll(TermuxTool.required)) return
+        _installerState.compareAndSet(plan, plan.copy(selected = selected, step = null, error = null))
+    }
+
     /** Ends the install with [errorMsg] (notification + error screen); returns false for `return@withContext`. */
     private fun failInstall(appContext: Context, errorMsg: String): Boolean {
         updateInstallNotification(appContext, L.local.environmentManager.installationFailed, errorMsg, -2, ongoing = false, force = true)
@@ -1921,7 +1629,7 @@ object LocalEnvironmentManager {
     private suspend fun cleanupFailedInstall(context: Context, authPreferences: AuthPreferences) {
         try {
             log("🧹 Cleaning up incomplete/failed installation via uninstaller (resetEnvironment)...")
-            resetEnvironment(context)
+            resetEnvironment(context, installing = true)
             authPreferences.setLocalToolsInstalled(false)
             authPreferences.setLocalToolsEnabled(false)
             authPreferences.setTerminalToolEnabled(false)
@@ -2453,7 +2161,8 @@ object LocalEnvironmentManager {
         binDir: File,
         etcDir: File,
         homeDir: File,
-        projectsDir: File
+        projectsDir: File,
+        restoring: Boolean
     ) {
         val dashFile = File(binDir, "dash")
         val bashFile = File(binDir, "bash")
@@ -2473,9 +2182,9 @@ object LocalEnvironmentManager {
         val runtimeFiles = termuxFilesDir(context).path
         val pathExports = termuxPathExports(runtimeFiles)
 
-        // Setup $HOME/.bashrc only if not provided by the archive
+        // Preserve the legacy Bash defaults for archive restores. Fresh installs keep upstream Bash.
         val bashrc = File(homeDir, ".bashrc")
-        if (!bashrc.exists()) {
+        if (restoring && !bashrc.exists()) {
             bashrc.writeText(
                 """# AntiGem Local Linux Environment
 $pathExports
@@ -2500,7 +2209,7 @@ PS1='\[\033[01;32m\]antigem\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
 """.trimIndent()
             )
             try { Os.chmod(bashrc.absolutePath, 420) } catch (_: Exception) {} // 0644
-        } else {
+        } else if (restoring) {
             // the rootfs zip (a backup) brings the .bashrc of the app's old name: its prompt said "gemini". Only that
             // exact line changes; a prompt the user set stays
             try {
@@ -2515,7 +2224,7 @@ PS1='\[\033[01;32m\]antigem\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
         }
 
         val profile = File(homeDir, ".profile")
-        if (!profile.exists()) {
+        if (restoring && !profile.exists()) {
             profile.writeText(
                 """if [ -f "${bashrc.absolutePath}" ]; then
     . "${bashrc.absolutePath}"
@@ -2770,7 +2479,8 @@ All files created here persist inside the application.
         }
     }
 
-    suspend fun resetEnvironment(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun resetEnvironment(context: Context, installing: Boolean = false) = withContext(Dispatchers.IO) {
+        TermuxPackages.close()
         Log.d(TAG, "[Reset] Stopping local services and resetting installer state...")
         try {
             LocalServerManager.forceKillAll()
@@ -2792,7 +2502,7 @@ All files created here persist inside the application.
 
         val appContext = context.applicationContext
         updateInstallNotification(appContext, "", "", -2, ongoing = false, force = true)
-        _installerState.value = LocalInstallerState.Idle
+        if (!installing) _installerState.value = LocalInstallerState.Idle
         clearLogs()
         Log.d(TAG, "Local environment installer state cleared.")
     }
@@ -2961,20 +2671,14 @@ All files created here persist inside the application.
         }
     }
 
-    fun launchInstall(
-        context: Context,
-        authPreferences: AuthPreferences,
-        source: BootstrapSource = BootstrapSource.Auto
-    ): Job {
-        return managerScope.launch {
-            installLocalEnvironment(context, authPreferences, source)
-        }
-    }
-
-    fun launchDiscover(context: Context): Job {
-        return managerScope.launch {
-            discoverBootstrapPackage(context)
-        }
+    fun launchInstall(context: Context, authPreferences: AuthPreferences, source: BootstrapSource) {
+        val previous = _installerState.value
+        if (previous != LocalInstallerState.Idle && previous !is LocalInstallerState.Error) return
+        val starting = LocalInstallerState.Downloading(0, 0, 0f, L.local.environmentManager.findingPackage,
+            if (source == BootstrapSource.Official) "Termux" else L.local.environmentManager.localArchive)
+        if (!_installerState.compareAndSet(previous, starting)) return
+        retrySource = source
+        managerScope.launch { installLocalEnvironment(context.applicationContext, authPreferences, source) }
     }
 
     fun launchReset(

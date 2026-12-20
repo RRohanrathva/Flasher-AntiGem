@@ -55,28 +55,32 @@ You can reconfigure your active agents at any time in **Settings → Agents**:
 
 ---
 
-## 📦 3. Setting Up the Local Linux Environment (`FullScreenLocalToolsInstaller`)
+## 📦 3. Setting up Linux on your phone
 
-AntiGem checks whether the local Linux runtime is installed on your phone.
+Choose **Official Termux environment** to download the [latest compatible Termux bootstrap](https://github.com/termux/termux-packages/releases). The base is about 35 MB. AntiGem checks the download against the release size and SHA-256, then adapts Termux paths to its own app directory. The installation log can be expanded while files download and unpack.
 
-### Titles & Options:
-- Title: **Set up your Linux environment**
-- Subtitle: *"AntiGem runs its terminal, IDE and agents on a local Linux system. Choose how to install it."*
-- **Option 1: Full environment** (Tag: *"Recommended · ~350 MB"*): *"Verified rootfs with the tools and environment preconfigured."*
-- **Option 2: Minimal** (Tag: *"~33 MB"*): *"Clean Termux base for your device architecture: core utilities and the package manager."*
-- **Option 3: From a ZIP file**: *"A bootstrap backup or custom rootfs on this phone."* (Tap **Choose file** / **Choose another file** to select an archive). This is also how you move from the old `com.termux` build of AntiGem: restore the backup made there (Settings → Backups & Restore → Back up environment). Its `com.termux` paths are rewritten for `ai.antigem` while it is restored.
+### Choose your tools
 
-The Linux system is made of Termux packages, rewritten for AntiGem's package name (`ai.antigem`) as they are installed. For a full Ubuntu, run `pkg install proot-distro && proot-distro install ubuntu` in the terminal.
+The next page shows the release tag, available tools and package commands. Tools and their dependencies download separately. Clang, Java and other development tools can take substantial space.
 
-### Installation Flow & Buttons:
-- Tap **Install (~350 MB)**, **Install minimal (~33 MB)**, **Install from ZIP**, or **Install Ubuntu base** (standalone).
-- **Finding the latest release**: *"Checking for the latest verified archive."*
-- **Ready to install**: *"Review the details and confirm."* Displays **Release**, **Architecture**, **Download size**, and package URL. Tap **Confirm & install**, or tap **Change source** to pick another option.
-- **Installing**: *"This takes a few minutes. You can keep using the app meanwhile."* (Progresses through Downloading, Extracting, Configuring, and Verifying). Tap **Continue in background** to let installation proceed while you use the app.
-- **Setup didn't finish**: If an error occurs, the screen shows *"You can try again, or install from a ZIP file instead."* with buttons **Try again**, **Change source**, and **Skip**.
-- **You're all set**: Once complete, the screen confirms *"The shell, core tools and AGY tools are installed."* (or *"Ubuntu, bash, glibc and AGY tools are installed."* in standalone). Tap **Get started** to finish.
-- **Skip Button**: Located in the top right corner. It allows bypassing local installation if you only plan to connect AntiGem to an external computer (see [Server Mode & Remote Access](12-server-mode-and-remote-access.md)). It is automatically hidden while downloading, extracting, or after success.
-- **Installer Logs**: Tap **Show details** / **Hide details** to inspect live download and extraction stdout logs.
+- **Core tools** are always installed. They include Git, Zsh, ripgrep, OpenSSH, zip and unzip.
+- **Restore recommended selection** also selects Python with pip, Node.js LTS with npm, Clang with Make and Termux:API. Go, Rust and OpenJDK 21 start unchecked.
+- Turning off Python or Node.js shows which scripts, tools or agents may stop working. Choose **Skip anyway** to confirm or **Cancel** to keep your selection. **Select core tools only** shows the same warning if it would drop either runtime. Dependencies can still bring in a tool you left unchecked.
+
+Choose **Upgrade and install** to run `pkg upgrade` followed by `pkg install` for the selected packages. AntiGem checks the packages before marking Linux ready. Setup adds the AntiGem Zsh prompt and keybindings and uses Git to fetch pinned revisions of [autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) and [syntax highlighting](https://github.com/zsh-users/zsh-syntax-highlighting). Existing `.zshrc` and shell choices are preserved.
+
+### Watch or fix an installation
+
+Tap the live preview or **Show terminal** to interact with the setup shell. You can answer prompts, scroll through output and use the terminal keyboard to send **Ctrl+C**. Hiding the terminal leaves setup running.
+
+If setup stops, **Retry** opens a new shell and uses the existing bootstrap. Finish any manual commands first. **Back** returns to the package picker with your selection intact. Once the bootstrap is installed, the required packages must pass verification before onboarding continues.
+
+### Other ways to install
+
+- **From a ZIP file** restores a backup or custom environment from your phone. Choose only archives you trust. Restoring a backup from an older `com.termux` build adapts paths to `ai.antigem` and keeps your shell configuration.
+- **Ubuntu chroot** opens its own setup for rooted devices.
+- **Use a server or PC** lets you continue with a remote connection.
+- **Skip for now** leaves local tools and agents unavailable. On 64-bit phones, type `iwillinstallmyselflater` exactly and confirm to skip. You can install Linux later in **Settings → Where agents run**. On 32-bit phones, skipping takes one tap.
 
 ### 32-Bit Processor Notice:
 If your phone has an older 32-bit processor:

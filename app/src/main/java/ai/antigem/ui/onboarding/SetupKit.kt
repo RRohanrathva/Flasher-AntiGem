@@ -237,23 +237,29 @@ private fun SetupAction(
     enabled: Boolean = true,
     destructive: Boolean = false
 ) {
-    val interaction = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
     val ink = when {
         !enabled -> colors.onSurface.copy(alpha = .48f)
         destructive -> colors.error
         primary -> colors.onSurface
-        else -> colors.onSurface.copy(alpha = .84f)
+        else -> colors.onSurfaceVariant
     }
-    Row(
-        modifier.heightIn(min = if (primary) 56.dp else 48.dp)
+    val action = if (primary) {
+        val interaction = remember { MutableInteractionSource() }
+        modifier.heightIn(min = 56.dp)
             .glassPress(interaction, enabled = enabled)
-            .setupGlass(radius = if (primary) 28 else 24)
+            .setupGlass(radius = 28)
             .clickable(
                 interactionSource = interaction, indication = null, enabled = enabled,
                 role = Role.Button, onClick = onClick
             )
-            .padding(horizontal = if (primary) 20.dp else 14.dp, vertical = 10.dp),
+    } else {
+        // Secondary actions have no resting surface. Keep the full touch target and press feedback.
+        modifier.heightIn(min = 48.dp).clip(SetupShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    }
+    Row(
+        action.padding(horizontal = if (primary) 20.dp else 8.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -267,7 +273,7 @@ private fun SetupAction(
                 label, color = ink, textAlign = TextAlign.Center,
                 fontSize = if (primary) 16.sp else 14.sp,
                 lineHeight = if (primary) 22.sp else 19.sp,
-                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium
+                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal
             )
         }
     }
