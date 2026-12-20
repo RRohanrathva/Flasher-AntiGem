@@ -68,13 +68,17 @@ var appHandledRequests = map[string]bool{
 
 // methods that need the bridge subscribed to the thread, or its events never reach the app.
 var needsSubscription = map[string]bool{
-	"turn/start":             true,
-	"thread/queue/add":       true,
-	"thread/queue/start":     true,
-	"thread/compact/start":   true,
-	"thread/shellCommand":    true,
-	"review/start":           true,
-	"thread/settings/update": true,
+	"turn/start":                   true,
+	"thread/queue/add":             true,
+	"thread/queue/start":           true,
+	"thread/compact/start":         true,
+	"thread/shellCommand":          true,
+	"review/start":                 true,
+	"thread/settings/update":       true,
+	"thread/realtime/start":        true,
+	"thread/realtime/stop":         true,
+	"thread/realtime/appendText":   true,
+	"thread/realtime/appendSpeech": true,
 }
 
 // methods the bridge owns; the app may not send them.
@@ -182,6 +186,10 @@ type Manager struct {
 	threadProv   map[string]string // thread id → custom provider id it runs on ("" = Codex's own provider)
 	// DescribeModels (set by main) fills in what a custom endpoint's model list leaves out, from the models.dev catalog.
 	DescribeModels func(ctx context.Context, entries []map[string]interface{}) []ModelCaps
+
+	// realtime voice subscribers (voice.go)
+	realtimeMu   sync.Mutex
+	realtimeSubs map[string]map[chan realtimeEvent]struct{}
 }
 
 func NewManager(homeDir, workspaceDir, binPath string) *Manager {
@@ -751,6 +759,13 @@ func (m *Manager) onNotification(p *process, msg wireMessage, line []byte) {
 		}
 	}
 	m.attnNotificationLocked(msg.Method, tid, msg.Params, key)
+	if strings.HasPrefix(msg.Method, "thread/realtime/") {
+		m.dispatchRealtime(tid, msg.Method, msg.Params)
+		// high-volume / signaling-only frames are consumed directly by voice.go and should not evict chat history
+		if msg.Method == "thread/realtime/outputAudio/delta" || msg.Method == "thread/realtime/sdp" {
+			return
+		}
+	}
 	m.appendLocked(line, key)
 }
 

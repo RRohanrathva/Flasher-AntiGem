@@ -80,16 +80,18 @@ object AgyVoiceCall {
     /** Lines kept in the call log (a failure adds its details: stack trace, the hub's own voice log). */
     private const val LOG_MAX = 600
 
+    enum class Provider { AGY, CODEX }
     enum class Phase { IDLE, CONNECTING, LIVE, RECONNECTING, ENDING, FAILED }
     enum class Role { USER, AGENT }
     enum class AudioOutput { EARPIECE, SPEAKER, BLUETOOTH, HEADPHONES }
 
     /** What a failure needs from the user, beyond trying again. */
-    enum class Problem { NONE, UPDATE_AGY, MIC, OTHER }
+    enum class Problem { NONE, UPDATE_AGY, UPDATE_CODEX, AUTH, MIC, OTHER }
 
     data class Line(val key: Long, val role: Role, val seq: Int, val text: String, val interim: Boolean)
 
     data class State(
+        val provider: Provider = Provider.AGY,
         val phase: Phase = Phase.IDLE,
         val conversationId: String? = null,
         val title: String = "",
@@ -140,6 +142,7 @@ object AgyVoiceCall {
 
     @Volatile private var session: Session? = null
     private var lastStart: Pair<String, suspend () -> Pair<String, Int>>? = null
+    private var lastCodexStart: Pair<String, suspend () -> Pair<String, (WebSocketListener) -> WebSocket>>? = null
     /** "Try again" keeps the failed attempt's log (its details) above the new attempt's. */
     private var carryLog: List<String> = emptyList()
 
@@ -177,6 +180,7 @@ object AgyVoiceCall {
         AgyVoicePreferences.init(app)
         session?.let { teardown(it) }
         lastStart = title to prepare
+        lastCodexStart = null
         val voice = AgyVoicePreferences.voice.value
         val language = AgyVoicePreferences.language.value
         val s = Session(app, voice)
@@ -241,8 +245,74 @@ object AgyVoiceCall {
         }
     }
 
+    /**
+     * Starts a live two-way Codex voice call through the bridge's `/api/codex/voice/ws`.
+     * [prepare] ensures the Codex thread exists and returns `(threadId, openVoiceSocket)`.
+     */
+    fun startCodex(
+        context: Context,
+        title: String,
+        prepare: suspend () -> Pair<String, (WebSocketListener) -> WebSocket>
+    ) {
+        val cur = _state.value
+        if (cur.inCall || cur.phase == Phase.ENDING) {
+            _state.update { it.copy(minimized = false) }
+            return
+        }
+        val app = context.applicationContext
+        AgyVoicePreferences.init(app)
+        session?.let { teardown(it) }
+        lastStart = null
+        lastCodexStart = title to prepare
+        val s = Session(app, "Codex", Provider.CODEX)
+        session = s
+        _micLevel.value = 0f
+        _voiceLevel.value = 0f
+        _state.value = State(
+            provider = Provider.CODEX,
+            phase = Phase.CONNECTING,
+            title = title,
+            voice = "Codex",
+            language = AgyVoicePreferences.LANGUAGE_AUTO,
+            statusText = "Starting Codex…",
+            startedAtWall = System.currentTimeMillis(),
+            log = carryLog
+        )
+        carryLog = emptyList()
+        runCatching { AgyVoiceCallService.start(app) }.onFailure { Log.w(TAG, "foreground service: ${it.message}") }
+        s.job = scope.launch {
+            val (tid, openWs) = try {
+                prepare()
+            } catch (e: CallRefused) {
+                fail(s, e.message.orEmpty())
+                return@launch
+            } catch (e: Exception) {
+                s.lastFailure = e
+                fail(s, L.voice.agyVoiceCall.couldntStartTheChatValue(e.message ?: e.javaClass.simpleName))
+                return@launch
+            }
+            if (session !== s) return@launch
+            s.conversationId = tid
+            _state.update { it.copy(conversationId = tid, statusText = "Connecting voice…") }
+            s.route.begin()
+            s.player.start()
+            s.startPulses()
+            s.ws = runCatching { openWs(CodexListener(s)) }.getOrElse { e ->
+                s.lastFailure = e
+                fail(s, "Could not connect to Codex voice: ${e.message ?: e.javaClass.simpleName}")
+                return@launch
+            }
+        }
+    }
+
     /** Starts the last call again (after it failed). */
     fun retry(context: Context) {
+        lastCodexStart?.let { (title, prepare) ->
+            carryLog = (_state.value.log + L.voice.agyVoiceCall.tryAgain).takeLast(LOG_MAX)
+            _state.value = State()
+            startCodex(context, title, prepare)
+            return
+        }
         val (title, prepare) = lastStart ?: return
         carryLog = (_state.value.log + L.voice.agyVoiceCall.tryAgain).takeLast(LOG_MAX)
         _state.value = State()
@@ -266,6 +336,7 @@ object AgyVoiceCall {
         s.micRunning = false
         s.player.clear()
         s.player.enqueue(Chimes.end)
+        if (s.provider == Provider.CODEX) runCatching { s.ws?.send("""{"type":"stop"}""") }
         runCatching { s.ws?.close(1000, "bye") }
         scope.launch {
             delay(600)
@@ -312,7 +383,14 @@ object AgyVoiceCall {
         runCatching { old.close(1000, "voice change") }
     }
 
-    fun toggleMute() = _state.update { it.copy(muted = !it.muted) }
+    fun toggleMute() {
+        val next = !_state.value.muted
+        _state.update { it.copy(muted = next) }
+        val s = session
+        if (s != null && s.provider == Provider.CODEX && s.socketOpen) {
+            runCatching { s.ws?.send("""{"type":"mute","muted":$next}""") }
+        }
+    }
 
     private fun note(s: Session, text: String) {
         val sec = (SystemClock.elapsedRealtime() - s.startedAt) / 1000
@@ -658,14 +736,16 @@ object AgyVoiceCall {
                 log = (it.log + details).takeLast(LOG_MAX)
             )
         }
-        // then what the hub says (still answering? its own voice log, a crash): a moment later, through the bridge
-        val hubBase = AuthPreferences.currentHubUrl.trimEnd('/')
-        val startedAtWall = st.startedAtWall
-        scope.launch {
-            val more = runCatching { AgyVoiceDiagnostics.fromHub(hubBase, startedAtWall, healthClient) }
-                .getOrElse { listOf("Hub diagnostics failed: ${it.javaClass.simpleName}: ${it.message}") }
-            Log.e(TAG, "voice call failure, hub side:\n" + more.joinToString("\n"))
-            _state.update { it.copy(log = (it.log + more).takeLast(LOG_MAX)) }
+        if (s.provider == Provider.AGY) {
+            // then what the hub says (still answering? its own voice log, a crash): a moment later, through the bridge
+            val hubBase = AuthPreferences.currentHubUrl.trimEnd('/')
+            val startedAtWall = st.startedAtWall
+            scope.launch {
+                val more = runCatching { AgyVoiceDiagnostics.fromHub(hubBase, startedAtWall, healthClient) }
+                    .getOrElse { listOf("Hub diagnostics failed: ${it.javaClass.simpleName}: ${it.message}") }
+                Log.e(TAG, "voice call failure, hub side:\n" + more.joinToString("\n"))
+                _state.update { it.copy(log = (it.log + more).takeLast(LOG_MAX)) }
+            }
         }
         s.endRequested = true
         runCatching { s.ws?.close(1000, null) }
@@ -687,15 +767,152 @@ object AgyVoiceCall {
         // the call service sees the call end and stops itself
         // the hub saves the call when it ends: the chat's call marker and transcript update from it
         val cid = s.conversationId
-        if (cid.isNotBlank()) scope.launch {
+        if (s.provider == Provider.AGY && cid.isNotBlank()) scope.launch {
             delay(1500)
             AgyVoiceChats.refresh(cid)
         }
     }
 
+    private class CodexListener(val s: Session) : WebSocketListener() {
+        private fun current(ws: WebSocket) = session === s && s.ws === ws
+        private var seqCounter = 0
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (!current(webSocket)) return
+            s.socketOpen = true
+            s.openedAt = SystemClock.elapsedRealtime()
+            note(s, "Connected to Codex voice bridge")
+            if (!s.micStarted) s.startMic()
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (!current(webSocket)) return
+            s.framesIn++
+            s.lastFrame = "audio"
+            s.lastAgentChunkAt = SystemClock.elapsedRealtime()
+            s.player.enqueueVoice24k(bytes.toByteArray())
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (!current(webSocket)) return
+            val obj = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
+            when (obj.optString("type")) {
+                "status" -> {
+                    val state = obj.optString("state")
+                    val msg = obj.optString("message")
+                    when (state) {
+                        "connecting" -> {
+                            if (msg.isNotBlank()) note(s, msg)
+                            _state.update { it.copy(phase = Phase.CONNECTING, statusText = msg.ifBlank { "Connecting…" }) }
+                        }
+                        "listening" -> {
+                            val first = !s.voiceStarted
+                            s.voiceStarted = true
+                            s.stopPulses()
+                            if (first) {
+                                note(s, "Listening")
+                                s.player.enqueue(Chimes.connected)
+                            }
+                            _state.update {
+                                it.copy(
+                                    phase = Phase.LIVE,
+                                    connectedAt = if (it.connectedAt == 0L) SystemClock.elapsedRealtime() else it.connectedAt,
+                                    statusText = ""
+                                )
+                            }
+                        }
+                        "stopping" -> {
+                            s.serverStopping = true
+                            _state.update { it.copy(phase = Phase.ENDING, statusText = msg.ifBlank { L.voice.agyVoiceCall.ending }) }
+                        }
+                        "failed" -> {
+                            if (_state.value.phase != Phase.FAILED) {
+                                fail(s, msg.ifBlank { "Codex voice call failed." }, _state.value.problem.takeIf { it != Problem.NONE } ?: Problem.OTHER)
+                            }
+                        }
+                    }
+                }
+                "transcript" -> {
+                    val role = if (obj.optString("role") == "user") Role.USER else Role.AGENT
+                    val txt = obj.optString("text")
+                    val delta = obj.optBoolean("delta", false)
+                    val isFinal = obj.optBoolean("final", false)
+                    if (txt.isEmpty()) return
+                    _state.update { cur ->
+                        val list = cur.lines.toMutableList()
+                        val last = list.lastOrNull()
+                        if (last != null && last.role == role && last.interim) {
+                            list[list.lastIndex] = last.copy(text = if (delta) last.text + txt else txt, interim = !isFinal)
+                        } else {
+                            list.add(Line(lineKeys.incrementAndGet(), role, ++seqCounter, txt, interim = !isFinal))
+                        }
+                        cur.copy(lines = list.takeLast(60), userSpeaking = role == Role.USER && !isFinal)
+                    }
+                }
+                "interrupt" -> {
+                    s.player.clear()
+                    _state.update { it.copy(agentSpeaking = false, userSpeaking = true) }
+                }
+                "error" -> {
+                    val code = obj.optString("code")
+                    val msg = obj.optString("message").ifBlank { "Codex voice error." }
+                    val problem = when (code) {
+                        "update_codex" -> Problem.UPDATE_CODEX
+                        "auth", "not_installed" -> Problem.AUTH
+                        else -> Problem.OTHER
+                    }
+                    if (obj.optBoolean("fatal", true)) {
+                        fail(s, msg, problem)
+                    } else {
+                        note(s, "Warning: $msg")
+                    }
+                }
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (reason.isNotBlank() && code != 1000) s.closeReason = reason
+            runCatching { webSocket.close(1000, null) }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (!current(webSocket)) return
+            s.socketOpen = false
+            s.closeCode = code
+            if (s.endRequested || _state.value.phase == Phase.FAILED) return
+            if (s.serverStopping) {
+                s.player.enqueue(Chimes.end)
+                scope.launch {
+                    delay(600)
+                    if (session === s) {
+                        teardown(s)
+                        _state.value = State()
+                    }
+                }
+                return
+            }
+            val r = (s.closeReason ?: reason).takeIf { code != 1000 && it.isNotBlank() }
+            fail(s, if (r != null) "Codex voice closed: $r" else "Codex voice closed ($code).")
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!current(webSocket)) return
+            s.socketOpen = false
+            s.lastFailure = t
+            if (s.endRequested || _state.value.phase == Phase.FAILED) return
+            val code = response?.code
+            val msg = when {
+                code == 404 -> "Your bridge does not support Codex voice calls yet. Update and restart the bridge."
+                code != null && code in 400..599 -> "Codex voice connection refused (HTTP $code)."
+                else -> "Codex voice connection lost: ${t.message ?: t.javaClass.simpleName}"
+            }
+            fail(s, msg)
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------ one call
 
-    private class Session(val app: Context, voice: String) {
+    private class Session(val app: Context, voice: String, val provider: Provider = Provider.AGY) {
         @Volatile var voice: String = voice
         @Volatile var language: String = AgyVoicePreferences.LANGUAGE_AUTO
         val startedAt = SystemClock.elapsedRealtime()
@@ -815,7 +1032,13 @@ object AgyVoiceCall {
                     level = max(raw, level * 0.8f)
                     _micLevel.value = level
                     // between sockets (reconnecting) the audio is dropped
-                    send(VoiceClientMessage(mic_audio = bytes.toByteString()))
+                    if (provider == Provider.CODEX) {
+                        if (socketOpen && !muted && _state.value.phase == Phase.LIVE) {
+                            ws?.send(bytes.toByteString())
+                        }
+                    } else {
+                        send(VoiceClientMessage(mic_audio = bytes.toByteString()))
+                    }
                 }
             } catch (e: Exception) {
                 if (micRunning && !endRequested) {

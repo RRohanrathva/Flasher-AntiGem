@@ -807,6 +807,30 @@ class CodexChatBackend(
         }
     }
 
+    /** Ensures the current Codex chat has a real app-server thread and returns `(threadId, openVoiceSocket)`. */
+    suspend fun prepareVoiceCall(): Pair<String, (okhttp3.WebSocketListener) -> okhttp3.WebSocket> {
+        val conv = store.currentConversation.value
+        val isNew = conv == null || conv.id !in createdSnapshot()
+        val tid = if (!isNew && conv != null) {
+            conv.id
+        } else {
+            val mode = prefs.permissionMode.value
+            val r = client.rpc("thread/start", buildJsonObject {
+                if (conv != null) workspacePath(conv)?.let { put("cwd", it) }
+                _selectedModelId.value.takeIf { it.isNotBlank() }?.let { put("model", it) }
+                put("approvalPolicy", CodexPolicy.approvalPolicy(mode))
+                put("sandbox", CodexPolicy.sandboxMode(mode))
+                put("serviceName", "AntiGem")
+            })
+            val started = r.getOrNull().obj().o("thread").str("id")
+                ?: throw IllegalStateException(r.exceptionOrNull()?.message ?: L.agent.codexChatBackend.couldNotStartTheCodexChat)
+            if (conv != null) remap(conv.id, started)
+            scheduleRefresh()
+            started
+        }
+        return tid to { listener -> client.openVoiceWebSocket(tid, listener) }
+    }
+
     private fun createdSnapshot(): Set<String> = synchronized(created) { created.toSet() }
 
     suspend fun refreshThreads() {

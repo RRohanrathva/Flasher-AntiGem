@@ -600,8 +600,12 @@ fun ChatScreen(
     val voiceCall by ai.antigem.data.voice.AgyVoiceCall.state.collectAsState()
     val agyPickedModel by viewModel.agyBackend.selectedModelId.collectAsState()
     val beginVoiceCall: () -> Unit = {
-        val title = currentConv?.title?.takeIf { it.isNotBlank() && it != "New Chat" } ?: L.chat.screen.voiceChat
-        ai.antigem.data.voice.AgyVoiceCall.start(context, title) { viewModel.agyBackend.prepareVoiceCall() }
+        val title = currentConv?.title?.takeIf { it.isNotBlank() && it != "New Chat" } ?: if (isCodexChat) "Codex voice" else L.chat.screen.voiceChat
+        if (isCodexChat) {
+            ai.antigem.data.voice.AgyVoiceCall.startCodex(context, title) { codexBackend.prepareVoiceCall() }
+        } else {
+            ai.antigem.data.voice.AgyVoiceCall.start(context, title) { viewModel.agyBackend.prepareVoiceCall() }
+        }
     }
     val voiceCallPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) beginVoiceCall()
@@ -621,6 +625,15 @@ fun ChatScreen(
         ai.antigem.data.voice.AgyVoicePreferences.init(context)
         when {
             voiceCall.active -> ai.antigem.data.voice.AgyVoiceCall.setMinimized(false)
+            isCodexChat -> {
+                if (codexState != ai.antigem.data.agent.codex.CodexState.READY) {
+                    ai.antigem.ui.components.AppToastHelper.showToast(
+                        "Connect Codex to start a voice call (Settings → Codex).", ai.antigem.ui.components.ChatToastType.ERROR
+                    )
+                } else {
+                    callWithMicPermission()
+                }
+            }
             !systemConnectionState.canSend -> ai.antigem.ui.components.AppToastHelper.showToast(
                 L.chat.screen.startTheServerToCallAntigravity, ai.antigem.ui.components.ChatToastType.ERROR
             )
@@ -2634,7 +2647,7 @@ fun ChatScreen(
             queuedMessages = queuedMessages,
             onSendQueuedNow = { viewModel.sendQueuedNow(it) },
             onDeleteQueued = { viewModel.deleteQueued(it) },
-            onStartVoiceCall = if (isAgyChat) onStartVoiceCall else null,
+            onStartVoiceCall = if (isAgyChat || isCodexChat) onStartVoiceCall else null,
             voiceCallActive = voiceCall.active,
             expanded = inputExpanded,
             onExpandedChange = { inputExpanded = it },
