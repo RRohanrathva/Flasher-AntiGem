@@ -102,7 +102,8 @@ class AgyHubClient {
         val upgradeSubscriptionText: String = "",
         val profilePictureUrl: String? = null,
         val grantedScopes: List<String> = emptyList(),
-        val isOffline: Boolean = false
+        val isOffline: Boolean = false,
+        val geminiKey: Boolean = false
     )
 
     suspend fun login(hubUrl: String = AuthPreferences.currentHubUrl): Result<exa.language_server_pb.AuthResult?> =

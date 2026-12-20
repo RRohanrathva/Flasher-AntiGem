@@ -111,6 +111,8 @@ fun AccountsDialog(
     var confirmSignOut by remember { mutableStateOf<AgentKind?>(null) }
     // Antigravity saved accounts (save / switch / add / delete) in a popup, without going through Settings
     var showAgyAccounts by remember { mutableStateOf(false) }
+    val provider by ai.antigem.data.agent.agy.AgyProvider.state.collectAsState()
+    val customAgy = (provider.enabled || provider.pending) && ai.antigem.data.agent.agy.AgyProvider.local()
     val profiles = listOfNotNull(
         agy?.let { entry ->
             // Only ask the bridge for a CLI version when this provider is enabled.
@@ -129,7 +131,7 @@ fun AccountsDialog(
                 identity = agyAuth.email.takeIf { entry.isReady },
                 displayName = agyAuth.displayName.takeIf { entry.isReady },
                 picture = agyAuth.profilePictureUrl?.takeIf { entry.isReady && it.isNotBlank() },
-                canSignOut = entry.isReady
+                canSignOut = entry.isReady && !customAgy
             )
         },
         claude?.let { entry ->
@@ -204,7 +206,7 @@ fun AccountsDialog(
                         profile = profile,
                         expanded = expanded == agent,
                         onToggle = { expanded = if (expanded == agent) null else agent },
-                        onSwitch = { showAgyAccounts = true },
+                        onSwitch = if (customAgy) null else ({ showAgyAccounts = true }),
                         onCancelSignIn = onAgyCancelSignIn,
                         onSignOut = { confirmSignOut = agent },
                         onDismiss = onDismiss
@@ -213,7 +215,7 @@ fun AccountsDialog(
             }
         }
     }
-    if (showAgyAccounts && agy != null) {
+    if (!customAgy && showAgyAccounts && agy != null) {
         Dialog(onDismissRequest = { showAgyAccounts = false }) {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -278,7 +280,7 @@ private fun ProfileRow(
     profile: Profile,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onSwitch: () -> Unit,
+    onSwitch: (() -> Unit)?,
     onCancelSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
@@ -351,10 +353,10 @@ private fun ProfileRow(
                             action.onClick()
                             if (!(agy && entry.pending)) onDismiss()
                         }
-                        if (agy && entry.pending) AccountAction(L.common.cancel, onClick = onCancelSignIn)
+                        if (agy && onSwitch != null && entry.pending) AccountAction(L.common.cancel, onClick = onCancelSignIn)
                     }
                 }
-                if (agy) {
+                if (agy && onSwitch != null) {
                     AccountAction(L.agents.agyAccountsUi.switch, Icons.Outlined.SwitchAccount, primary = entry.isReady, onClick = onSwitch)
                 }
                 AccountAction(L.common.settings, Icons.Outlined.Settings) {

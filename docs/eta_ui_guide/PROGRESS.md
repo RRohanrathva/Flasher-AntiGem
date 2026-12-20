@@ -20,17 +20,35 @@
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
 | [8 · Settings redesign](08-settings.md) | 8.0–8.0A complete · 8.0B implemented · 8.1 home inspected · 8.2 implemented · 8.3 and 8.4 implemented · 8.5–8.11 source passes | 8.2–8.11 awaiting compilation and phone review. Partial 8.0B main-window coverage. N09 fix and wider 8.1 checks pending |
 | [8.alpha · One choice at a time](08-settings/alpha.md) | α1–α8 in source | Pending manual review, uncompiled |
+| [Navigation pill customization](#2026-12-20--navigation-pill-customization) | Six edge handles, four layouts, idle opacity, independent sizes and a local preview | Compilation and phone review pending |
 | [Liquid glass and preview](#2026-12-20--liquid-glass-and-preview) | Optional Android rendering and [percentage blur](#2026-12-20--percentage-blur) in source | Compilation and phone review pending |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
 | [Termux setup](#2026-12-20--termux-setup) | Official bootstrap, package choices, live terminal, [onboarding actions](#2026-12-20--onboarding-actions), [skip and recovery](#2026-12-20--linux-setup-skip-and-recovery), [Termux updates](#2026-12-20--termux-updates) and [minimized updates](#2026-12-20--minimized-updates) in source | Compilation and phone review pending |
 | [IDE Find in Files](#2026-12-20--ide-find-in-files) | Project search, replacement preview and anchored menus implemented in source | Pending compilation and phone review |
+| [OpenCode browser access](#2026-12-20--opencode-browser-access) | Browser action in the composer controls and one-time sign-in implemented in source | Pending compilation and phone review |
 
 [Alpha onboarding](#2026-12-16--alpha-onboarding) and the [first-launch warning](#2026-12-17--alpha-onboarding--first-launch-warning) are separate changes. Source changes only, awaiting authorized verification.
 
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · Navigation pill customization
+
+Settings → Chat & navigation → Navigation pills → Handle & size now offers six designs and four layouts for the right edge. Capsule, Anchored dock and 100% idle opacity preserve the default presentation. The old shared scale seeds the floating pill and expanded icon sizes independently. The edge handle uses its saved size directly. The separate overview pill retains its own size. Direct access to overview hides the layout and icon controls.
+
+The [submitted Sidepill demo](https://github.com/user-attachments/files/36371324/antigempill1.html) supplied the handle silhouettes, layout choices and horizontal swipe interaction. Compared glass, sizing and motion with [Mangi-11’s Eta at 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui) (GPLv3), especially AgentChatBody.kt, AgentChatInputBar.kt, AgentAppShell.kt and GlassBackdrop.kt. AntiGem keeps its own navigation glass, page order, orientation, saved height, locking and double-tap Back. The dock scrolls when needed and keeps the closer reachable. The preview shows overflow counts and handles selections locally.
+
+Added source tests for all 24 preference combinations, migration and bounds. Compilation, tests and phone review remain pending. Check restored sizes, search dependencies, TalkBack, RTL, solid and glass surfaces, opening from both screen extremes, swipe versus drag, and ten pages with the keyboard open in landscape.
+
+### 2026-12-20 · OpenCode browser access
+
+Compared the composer action row in [Mangi-11’s Eta AgentChatInputBar.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatInputBar.kt#L447-L483) (GPLv3). AntiGem keeps the taller editor and puts Browser in the existing sliders menu with the globe and dialog actions used for Antigravity and DeepSeek Harness.
+
+The bridge requests a fresh [OpenCode pairing link](https://opencode.ai/docs/cli/web/) only after an action is chosen. The built-in browser follows sign-in to an existing chat. Drafts, external browsers and copied links open the home page. With a remote bridge, only copying is available for use on the server machine.
+
+Source tests added. Compilation, tests and phone review are pending. Check all three actions, the current chat and draft, cancelled pairing, browser choice, expiry and reuse, anonymous API denial and revocation on OpenCode restart.
 
 ### 2026-12-20 · Minimized updates
 
@@ -1577,3 +1595,9 @@ Source changes only. Android and bridge compilation and phone review are pending
 - **Phone checklist** — Number each action and its expected result, or record N/A and explain why.
 - **User’s result** — Awaiting reply, confirmed, or issue reported. Include any fixes and retest result.
 - **Next action** — …
+
+### 2026-12-20 · 8.8 and 5 follow-up · Antigravity custom provider
+
+Compared the pinned [Eta SettingsScreen](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt#L418-L445), [AgentModelPicker](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/AgentModelPicker.kt) and [AgentChatBody](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L457-L465) by Mangi-11 (GPLv3). AntiGem uses a title-only link and shared checked rows for its two phone-wide choices. Saving a key and activating it are separate actions. The existing picker detail identifies key billing. In key mode, the existing empty-chat and account surfaces suppress Google sign-in. The taller composer and project and agent controls keep their layout.
+
+Source changes only. No build, generated index, tests, installation or device checks. Phone follow-up covers saving without activation, switching and replacing an active key with a single hub process, cold launch, missing or incompatible CLI, rejected keys, model refresh, both windows, and returning to the saved account.

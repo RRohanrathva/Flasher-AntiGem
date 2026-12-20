@@ -98,7 +98,7 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         // the crash screen's own process needs none of the startup below
         if (ai.antigem.crash.CrashHandler.isCrashProcess(this)) return
         // loads the saved server addresses, Remote mode and the SSH key into memory before anything connects
-        ai.antigem.data.preferences.AuthPreferences(this)
+        ai.antigem.data.agent.agy.AgyProvider.init(this, ai.antigem.data.preferences.AuthPreferences(this))
         // Load the shared Compose state for Developer options before any screen takes a snapshot.
         ai.antigem.data.debug.DeveloperOptions.init(this)
         // whether replies show their cost (Settings → Appearance), from the prefs file just read

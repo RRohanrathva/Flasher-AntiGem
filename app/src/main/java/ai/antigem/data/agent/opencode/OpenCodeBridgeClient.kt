@@ -177,6 +177,15 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     }
     suspend fun post(path: String, body: JsonElement? = null) = api("POST", path, body)
 
+    /** Pair with the foreground server that owns our chats. The CLI's pair command targets a different service. */
+    suspend fun webLink(): OpenCodeWebLink {
+        val endpoint = url("/web")
+        val request = Request.Builder().url(endpoint).post("{}".toRequestBody(jsonType)).build()
+        val pair = OpenCodeJson.parseToJsonElement(execute(request)).obj()
+        check(url("/web") == endpoint)
+        return OpenCodeWebLink.fromPair(pair) ?: error("Invalid OpenCode pairing response")
+    }
+
     /**
      * OpenCode's live events (every session), reconnecting until the collector stops. [onConnected] runs after each
      * (re)connection so the caller can resync what it may have missed.

@@ -131,6 +131,8 @@ class BrowserTabSession(
     var canGoForward by mutableStateOf(false)
     var scrollY by mutableStateOf(0)
     var webView: WebView? = null
+    // Consume only the first top-level redirect after login. Never retain the sign-in code here.
+    internal var afterSignIn: Pair<String, String>? = null
     var isBackgroundActive by mutableStateOf(true)
     var lastError by mutableStateOf<BrowserNetworkError?>(null)
     var isStalled by mutableStateOf(false)
@@ -947,7 +949,7 @@ class BrowserSessionManager private constructor() {
                     wv.loadUrl(effectiveUrl)
                 }
             } catch (e: Throwable) {
-                Log.e(TAG, "Fatal error loading URL: $effectiveUrl", e)
+                Log.e(TAG, "Fatal error loading page", e)
                 tab.cancelLoadingWatchdog(mainHandler)
                 tab.isLoading = false
                 tab.lastError = BrowserNetworkError(
@@ -1357,6 +1359,14 @@ class BrowserSessionManager private constructor() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase() ?: return false
+                    if (request.isForMainFrame && tab.afterSignIn != null) {
+                        val (home, destination) = tab.afterSignIn ?: return false
+                        tab.afterSignIn = null
+                        if (request.isRedirect && uri.toString() == home && destination.startsWith(home) && view != null) {
+                            view.loadUrl(destination)
+                            return true
+                        }
+                    }
                     if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about" || scheme == "data") {
                         // Detach DevTools sessions (extension host, browser MCP) before Google sign-in loads,
                         // so its bot checks never see an attached debugger. GET only: a POST cannot be replayed.

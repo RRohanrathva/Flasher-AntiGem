@@ -495,7 +495,11 @@ object LocalServerManager {
         LocalEnvironmentManager.ensureTermuxApiDispatcher(appContext)
         LocalEnvironmentManager.ensureDefaultPackages(appContext)
 
-        val command = resolveServerCommand(appContext)
+        val command = resolveServerCommand(appContext)?.let { base ->
+            if (ai.antigem.domain.model.AgentKind.AGY in ai.antigem.data.agent.AgentPreferences.enabledSync(appContext) &&
+                ai.antigem.data.agent.agy.AgyProvider.supported()
+            ) base + ai.antigem.data.agent.agy.AgyProvider.launchFlags() else base
+        }
         if (command == null) {
             Log.d(TAG, "[ServerManager] No start or server executable found in home directory")
             return

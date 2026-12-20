@@ -72,7 +72,20 @@ Above the keyboard in any Claude chat, a horizontal controls strip provides imme
 
 ## 🌐 4. Custom API Providers
 
-Both Claude Code and OpenCode allow you to connect external, self-hosted, or third-party AI endpoints.
+### Antigravity with a Gemini API key
+
+On a phone using the built-in Android bridge, open **Settings → Agents → Antigravity → Custom provider**. The Google account option is selected by default and works with free and paid plans.
+
+1. In [Google AI Studio](https://aistudio.google.com/apikey), choose **Create API key**, select the project you want to bill and copy the key.
+2. Paste it into **API key** and tap **Save key**. AntiGem encrypts the key on this phone. Saving it leaves the account option selected.
+3. When Antigravity finishes its replies, choose **Gemini API key** and confirm **Restart Antigravity**. This changes all local Antigravity chats together. AntiGem remembers the choice after you close the app.
+4. Pick a model in chat. The list comes from the running Antigravity CLI. A listed model can still reject a request if your project lacks access or quota.
+
+[Gemini API billing](https://aistudio.google.com/docs/billing) applies to the key’s project. Check credit eligibility and spend limits there. Key mode supports local Gemini chats only. A rejected key or exhausted quota does not trigger a switch to your plan.
+
+Choose **Google account** to return to your plan and keep the saved key. Replacing or deleting an active key also restarts Antigravity. Deleting returns to the account option and removes the local copy. To revoke the key everywhere, delete it in AI Studio too.
+
+Claude Code and OpenCode also allow you to connect external, self-hosted, or third-party AI endpoints.
 
 ### 1. Claude Custom Providers (`Settings → Claude Code → Custom providers`)
 Connect any external endpoint speaking the Anthropic Messages API (e.g. OpenRouter, Moonshot Kimi, DeepSeek, or a local proxy):

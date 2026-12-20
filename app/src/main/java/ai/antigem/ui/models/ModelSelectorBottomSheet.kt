@@ -113,7 +113,8 @@ fun AgyModelPicker(
         ?: quotaById[selectedModelId]?.let { ModelUsage(current?.baseName ?: L.claude.chatControls.usage, it.pickerWindows()) }
     ModelPickerPanel(
         agent = AgentKind.AGY, search = search,
-        detail = if (availableModels.isNotEmpty()) L.models.quotaGroupUi.countModels(families.size) else L.models.modelSelectorBottom.noModelsLoaded,
+        detail = if (ai.antigem.data.agent.agy.AgyProvider.enabled()) L.agyProvider.active
+            else if (availableModels.isNotEmpty()) L.models.quotaGroupUi.countModels(families.size) else L.models.modelSelectorBottom.noModelsLoaded,
         refreshing = isRefreshing,
         onRefresh = onRefresh
     ) {

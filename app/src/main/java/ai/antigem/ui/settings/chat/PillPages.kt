@@ -1,6 +1,11 @@
 package ai.antigem.ui.settings.chat
 
 import ai.antigem.data.preferences.AuthPreferences
+import ai.antigem.data.preferences.SwitcherAppearance
+import ai.antigem.data.preferences.EdgeExpansion
+import ai.antigem.ui.components.EdgeGrip
+import ai.antigem.ui.components.EdgeDock
+import ai.antigem.ui.components.FloatingSwitcherItemButton
 import ai.antigem.i18n.L
 import ai.antigem.ui.components.floatingSwitcherHandleIcon
 import ai.antigem.ui.settings.*
@@ -14,9 +19,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -24,16 +31,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 
 @Composable
@@ -58,15 +61,23 @@ internal fun FloatingPillsSubScreen(
         "settings.dialog.customizeIconsOrder", L.settings.dialog.customizeIconsOrder) { it == "netcap.ui.switcherLabel" }
     val visible = floatingSwitcherItems.filter { it != "network" || netcapOn }
     var resetCount by remember { mutableIntStateOf(0) }
-    var draft by remember(isEdgeHandle) { mutableStateOf<Float?>(null) }
+    var draft by remember(section) { mutableStateOf<Float?>(null) }
+    var styleDraft by remember(section, isEdgeHandle) { mutableStateOf<SwitcherAppearance?>(null) }
     Column(Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(SettingsGap)) {
-        if (section != PILL_POSITION) SettingsPreview {
+        if (section != PILL_POSITION && section != PILL_HANDLE) SettingsPreview {
             PillExample(section, floatingSwitcherHandleIcon, visible, isEdgeHandle, floatingSwitcherOrientation, draft)
         }
         when (section) {
             PILL_HANDLE -> {
-                SwitcherStyleAndSizeOptions(floatingSwitcherHandleIcon, draft) { draft = it }
+                val saved = rememberSwitcherAppearance()
+                val style = styleDraft ?: saved
+                SwitcherStyleAndSizeOptions(floatingSwitcherHandleIcon, isEdgeHandle, iconPanelInUse, style, { styleDraft = it }) {
+                    SettingsPreview {
+                        PillExample(section, floatingSwitcherHandleIcon, visible, isEdgeHandle,
+                            floatingSwitcherOrientation, appearance = style)
+                    }
+                }
                 if (!isEdgeHandle) SettingsCardRow {
                     SearchableSetting(SettingsSection.PILL_HANDLE, L.settings.dialog.collapsedIcon,
                         hint = L.settings.dialog.theIconOnTheSmallHandle, keywords = "switcher handle pill symbol") {
@@ -99,7 +110,10 @@ internal fun FloatingPillsSubScreen(
                     DirectoryLinks(PILL_OVERVIEW to ai.antigem.ui.settings.home.SettingsHomeIcons.Home, open = open)
                     ai.antigem.ui.settings.search.searchDependency(true, "settings.dialog.pillGroupOverview",
                         L.settings.dialog.pillGroupOverview) {
-                        it == "settings.dialog.layoutOrientation" || it == "settings.dialog.autoCollapseTimeout"
+                        it == "settings.dialog.layoutOrientation" || it == "settings.dialog.autoCollapseTimeout" ||
+                            it == "settings.switcherOverviewSettings.iconSize" ||
+                            (isEdgeHandle && (it == "settings.switcherOverviewSettings.expansionLayout" ||
+                                it == "settings.switcherOverviewSettings.tryHandle"))
                     }
                 }
             }
@@ -210,15 +224,17 @@ private fun pillPrefs(): AuthPreferences {
 
 @Composable
 internal fun PillExample(section: SettingsSection, handle: String, pages: List<String>, edge: Boolean,
-    orientation: String, draft: Float? = null) {
+    orientation: String, draft: Float? = null, appearance: SwitcherAppearance = rememberSwitcherAppearance()) {
     val prefs = pillPrefs()
     val mode = rememberPageOverviewMode()
     val layout by prefs.pageOverviewLayout.collectAsState(initial = prefs.getPageOverviewLayoutSync())
-    val scale by prefs.floatingSwitcherScale.collectAsState(initial = prefs.getFloatingSwitcherScaleSync())
-    val edgeScale by prefs.floatingSwitcherEdgeHandleScale.collectAsState(initial = prefs.getFloatingSwitcherEdgeHandleScaleSync())
     val own by prefs.overviewPillScale.collectAsState(initial = prefs.getOverviewPillScaleSync())
     val overview = section != PILL_PAGES && (mode == "SWITCHER" || section == PILL_OVERVIEW && mode == "OWN_PILL")
     val separate = section == PILL_OVERVIEW && mode == "OWN_PILL"
+    if (edge && !overview && section != PILL_PAGES) {
+        EdgeExample(appearance, pages, orientation.equals("VERTICAL", true), section == PILL_HANDLE)
+        return
+    }
     val description = listOf(
         if (separate) L.settings.switcherOverviewSettings.itsOwnPill else if (edge)
             L.settings.switcherOverviewSettings.pillStyleRightEdge else L.settings.switcherOverviewSettings.pillStyleFloating,
@@ -229,8 +245,8 @@ internal fun PillExample(section: SettingsSection, handle: String, pages: List<S
     Row(Modifier.fillMaxWidth().heightIn(min = 120.dp).clearAndSetSemantics { contentDescription = description }, horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (section != PILL_PAGES) {
-            Handle(handle, edge && !separate, if (separate) draft ?: own else draft ?: if (edge) edgeScale else scale,
-                Modifier, own = separate)
+            Handle(handle, edge && !separate, if (separate) draft ?: own else appearance.pillScale,
+                Modifier, own = separate, appearance = appearance)
             Icon(Icons.Outlined.ChevronRight, null)
         }
         if (overview) Column(Modifier.weight(1f)) {
@@ -238,7 +254,7 @@ internal fun PillExample(section: SettingsSection, handle: String, pages: List<S
             Text(L.settings.dialog.pillGroupOverview, style = MaterialTheme.typography.labelSmall)
         } else BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             val vertical = orientation.equals("VERTICAL", true)
-            val size = 24.dp * (if (!edge) draft ?: scale else scale)
+            val size = 24.dp * appearance.iconScale
             val capacity = ((if (vertical) 120.dp else maxWidth) / size).toInt().coerceAtLeast(1)
             val shown = if (pages.size > capacity) capacity - 1 else pages.size
             val symbols: @Composable () -> Unit = {
@@ -251,18 +267,22 @@ internal fun PillExample(section: SettingsSection, handle: String, pages: List<S
 }
 
 @Composable
-private fun Handle(id: String, edge: Boolean, scale: Float, modifier: Modifier, locked: Boolean = false, own: Boolean = false) {
-    val shape = if (edge) AbsoluteRoundedCornerShape(topLeft = 12.dp * scale, bottomLeft = 12.dp * scale)
-        else RoundedCornerShape(50)
-    Box(modifier.size((if (edge) 24.dp else 44.dp) * scale, (if (edge) 48.dp else 44.dp) * scale)
-        .background(MaterialTheme.colorScheme.primaryContainer, shape), contentAlignment = Alignment.Center) {
+private fun Handle(id: String, edge: Boolean, scale: Float, modifier: Modifier, locked: Boolean = false,
+    own: Boolean = false, appearance: SwitcherAppearance) {
+    if (edge) {
+        EdgeGrip(appearance, modifier.alpha(appearance.idleOpacity).semantics {
+            contentDescription = appearance.design.label()
+        }, locked = locked)
+        return
+    }
+    Box(modifier.size(44.dp * scale).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(50)),
+        contentAlignment = Alignment.Center) {
         Icon(when {
             locked -> Icons.Outlined.Lock
             own -> Icons.Outlined.Dashboard
-            edge -> Icons.Outlined.ChevronLeft
             else -> floatingSwitcherHandleIcon(id)
         }, if (own) L.settings.switcherOverviewSettings.itsOwnPill else L.settings.dialog.navigationPills,
-            Modifier.size(20.dp * scale), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Modifier.size(22.dp * scale), tint = MaterialTheme.colorScheme.onPrimaryContainer)
     }
 }
 
@@ -270,7 +290,10 @@ private fun Handle(id: String, edge: Boolean, scale: Float, modifier: Modifier, 
 internal fun BoxScope.SavedHandle(handle: String, edge: Boolean) {
     val prefs = pillPrefs()
     val (x, y) = remember(prefs) { prefs.getFloatingSwitcherPositionSync() }
-    Handle(handle, edge, .65f, Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).layoutSpot(if (edge) 1f else x, y))
+    val appearance = rememberSwitcherAppearance()
+    Handle(handle, edge, .65f * appearance.pillScale,
+        Modifier.align(AbsoluteAlignment.TopLeft).layoutSpot(if (edge) 1f else x, y),
+        appearance = appearance.copy(edgeScale = .65f * appearance.edgeScale))
 }
 
 private fun Modifier.layoutSpot(x: Float, y: Float) = this.layout { measurable, constraints ->
@@ -286,8 +309,7 @@ private fun PositionTrial(handle: String, edge: Boolean, reset: Boolean) {
     val prefs = pillPrefs()
     val locked by prefs.floatingSwitcherLocked.collectAsState(initial = prefs.getFloatingSwitcherLockedSync())
     val above by prefs.floatingSwitcherKeepAboveInput.collectAsState(initial = prefs.getFloatingSwitcherKeepAboveInputSync())
-    val scale by prefs.floatingSwitcherScale.collectAsState(initial = prefs.getFloatingSwitcherScaleSync())
-    val edgeScale by prefs.floatingSwitcherEdgeHandleScale.collectAsState(initial = prefs.getFloatingSwitcherEdgeHandleScaleSync())
+    val appearance = rememberSwitcherAppearance()
     val initial = remember { if (reset) 1f to .5f else prefs.getFloatingSwitcherPositionSync() }
     var x by remember { mutableFloatStateOf(if (edge) 1f else initial.first) }
     var y by remember { mutableFloatStateOf(initial.second) }
@@ -311,8 +333,9 @@ private fun PositionTrial(handle: String, edge: Boolean, reset: Boolean) {
                     }
                 }
                 val position = L.settings.shell.percent((x * 100).roundToInt()) + " · " + L.settings.shell.percent((y * 100).roundToInt())
-                Handle(handle, edge, if (edge) edgeScale else scale,
-                    Modifier.layoutSpot(x,y).semantics { stateDescription = position }.then(drag), locked)
+                Handle(handle, edge, appearance.pillScale,
+                    Modifier.layoutSpot(x,y).semantics { stateDescription = position }.then(drag), locked,
+                    appearance = appearance)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -320,6 +343,75 @@ private fun PositionTrial(handle: String, edge: Boolean, reset: Boolean) {
             IconButton({ move(0f,-.1f) }, enabled = !locked) { Icon(Icons.Outlined.ArrowUpward, L.settings.dialog.moveUp) }
             IconButton({ move(0f,.1f) }, enabled = !locked) { Icon(Icons.Outlined.ArrowDownward, L.settings.dialog.moveDown) }
             if (!edge) IconButton({ move(.1f,0f) }, enabled = !locked) { Icon(Icons.Outlined.ArrowForward, L.settings.alpha.right) }
+        }
+    }
+}
+
+/** Keep the idle sample visible while trying the dock. Taps change only local state. */
+@Composable
+private fun EdgeExample(appearance: SwitcherAppearance, pages: List<String>, vertical: Boolean, interactive: Boolean) {
+    var open by remember(appearance.expansion, vertical, appearance.iconScale) { mutableStateOf(true) }
+    var selectedPage by remember(pages) { mutableStateOf(pages.firstOrNull()) }
+    val expanded = open || !interactive
+    val action = if (expanded) L.components.floatingSwitcherWidget.collapseSwitcher
+        else L.components.floatingSwitcherWidget.expandSwitcher
+    val description = listOf(appearance.design.label(), L.settings.shell.percent((appearance.idleOpacity * 100).roundToInt()),
+        appearance.expansion.label(), if (vertical) L.settings.dialog.vertical else L.settings.dialog.horizontal,
+        pages.joinToString { pillPageTitle(it) }).joinToString(" · ")
+    val scene = Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)
+    val density = LocalDensity.current
+    Row(Modifier.fillMaxWidth().height(152.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val tryHandle = if (!interactive) Modifier else Modifier.searchableSetting(SettingsSection.PILL_HANDLE,
+            L.settings.switcherOverviewSettings.tryHandle, keywords = "sidepill preview expand collapse")
+            .settingsFocusRing().clickable(role = Role.Button, onClickLabel = action) { open = !open }
+        Column(Modifier.weight(.36f).fillMaxHeight().then(scene).then(tryHandle)
+            .semantics { contentDescription = description }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = AbsoluteAlignment.CenterRight) {
+                EdgeGrip(appearance, Modifier.alpha(appearance.idleOpacity))
+            }
+            if (interactive) Text(L.settings.switcherOverviewSettings.tryHandle, Modifier.padding(6.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        val semantics = if (interactive) Modifier else Modifier.clearAndSetSemantics {}
+        BoxWithConstraints(Modifier.weight(.64f).fillMaxHeight().then(scene).then(semantics),
+            contentAlignment = AbsoluteAlignment.CenterRight) {
+            if (!expanded) {
+                EdgeGrip(appearance, Modifier.clickable(role = Role.Button, onClickLabel = action) { open = true }
+                    .semantics { contentDescription = action }.alpha(appearance.idleOpacity))
+            } else {
+                val endButton = appearance.expansion == EdgeExpansion.DETACHED || appearance.expansion == EdgeExpansion.INLINE
+                val side = when (appearance.expansion) {
+                    EdgeExpansion.ANCHORED -> maxOf(32f, 24f * appearance.edgeScale + 8f)
+                    EdgeExpansion.UNIFIED -> 24f * appearance.iconScale
+                    EdgeExpansion.DETACHED -> 14f
+                    EdgeExpansion.INLINE -> 0f
+                }
+                // Reserve room for at least one real icon and the overflow count.
+                val minimumWidth = if (vertical) 44f else if (endButton) 132f else 92f
+                val zoom = minOf(.78f, maxWidth.value / (side + minimumWidth * appearance.iconScale))
+                    .coerceAtLeast(.1f)
+                val available = if (vertical) maxHeight.value / zoom else maxWidth.value / zoom - side
+                val capacity = (((available / appearance.iconScale - 10f) / 40f).toInt() -
+                    if (endButton) 1 else 0).coerceAtLeast(1)
+                val count = if (pages.size > capacity) capacity - 1 else pages.size
+                val closePreview: (() -> Unit)? = if (interactive) { { open = false } } else null
+                CompositionLocalProvider(LocalDensity provides Density(density.density * zoom, density.fontScale)) {
+                    EdgeDock(appearance, vertical, onClose = closePreview) {
+                        pages.take(count).forEach { id ->
+                            if (interactive) FloatingSwitcherItemButton(
+                                icon = pillPageIcon(id), contentDescription = pillPageTitle(id),
+                                isSelected = id == selectedPage, onClick = { selectedPage = id }
+                            ) else Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                Icon(pillPageIcon(id), null, Modifier.size(20.dp))
+                            }
+                        }
+                        if (count < pages.size) Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            Text("+" + (pages.size - count), fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
     }
 }

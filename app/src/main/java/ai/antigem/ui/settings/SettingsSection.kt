@@ -107,6 +107,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     ANTIGRAVITY({ L.common.antigravity }, { L.settings.dialog.accountCliMcpServersSkillsPlugins }),
     AGY_ACCOUNT({ L.settings.agents.account }, { L.settings.dialog.googleSignInAgyVersionAnd }),
     AGY_ACCOUNTS({ L.agents.agyAccountsUi.savedAccounts }, { L.settings.dialog.googleSignInAgyVersionAnd }),
+    AGY_PROVIDER({ L.agyProvider.title }, { L.agyProvider.hint }),
     AGY_PRIVACY({ L.settings.agents.privacy }, { L.agents.agyHubConnectionCard.antigemTalksToTheAntigravityHub }),
     AGY_RULES({ L.settings.agents.rules }, { L.settings.dialog.explicitAllowDenyAndAskRules }),
     AGY_PROJECTS({ L.settings.agents.projects }, { L.settings.dialog.projectsCanInheritTheGlobalPolicy }),
@@ -266,7 +267,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         TERMUX_SUPPORT -> TERMINAL_LINUX
         LOCAL_RUNTIME, LOCAL_MODELS, LOCAL_DEFAULTS -> LOCAL
         AGY_RULES, AGY_PROJECTS, AGY_APPROVAL -> COMMANDS
-        AGY_ACCOUNT, AGY_ACCOUNTS, AGY_PRIVACY, AGY_CLI, AGY_CLOUD, AGY_VOICE, MCP, AGY_MCP_CATALOG, SKILLS_PLUGINS, AGY_PLUGINS, COMMANDS -> ANTIGRAVITY
+        AGY_ACCOUNT, AGY_ACCOUNTS, AGY_PROVIDER, AGY_PRIVACY, AGY_CLI, AGY_CLOUD, AGY_VOICE, MCP, AGY_MCP_CATALOG, SKILLS_PLUGINS, AGY_PLUGINS, COMMANDS -> ANTIGRAVITY
         CLAUDE_PAGE -> CLAUDE
         OPENCODE_PAGE -> OPENCODE
         CODEX_PAGE -> CODEX

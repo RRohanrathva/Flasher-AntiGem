@@ -251,6 +251,8 @@ func run(options devicelink.Options, args []string) int {
 	var noDsh bool
 	var noAgyPatch bool
 	var noTelemetry bool
+	var providerSocket string
+	var requireGemini bool
 	var forceStart bool
 	var skipHub bool
 	var cliToken string
@@ -292,6 +294,10 @@ func run(options devicelink.Options, args []string) int {
 			security.TrustProxyHeaders = false
 		case arg == "--no-telemetry":
 			noTelemetry = true
+		case strings.HasPrefix(arg, "--agy-provider-socket="):
+			providerSocket = strings.TrimPrefix(arg, "--agy-provider-socket=")
+		case arg == "--agy-key-required":
+			requireGemini = true
 		case arg == "-f" || arg == "--f" || arg == "--force" || arg == "-force":
 			forceStart = true
 		case arg == "--no-hub" || arg == "-n" || arg == "--skip-hub":
@@ -996,6 +1002,17 @@ func run(options devicelink.Options, args []string) int {
 		// agy runs, so it is installed: watch its login for account changes (no-op when already watching)
 		if status == hub.HubStatusOnline {
 			h.EnsureAgyAccountWatcher()
+		}
+	}
+	if !skipHub && link == nil && providerSocket != "" {
+		if closer, err := hubMgr.ListenProvider(providerSocket, requireGemini); err == nil {
+			defer closer.Close()
+		} else {
+			log.Print("[Hub] Could not open local provider control")
+		}
+		if requireGemini {
+			// The app supplies the key over the private socket before the first Start.
+			shouldStartHub = false
 		}
 	}
 	if link != nil && link.Context().Err() != nil {

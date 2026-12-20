@@ -105,6 +105,7 @@ internal fun AgentDirectory(
             child(Icons.Outlined.Terminal, AGY_CLI)
             child(Icons.Outlined.AccountCircle, AGY_ACCOUNT)
             child(Icons.Outlined.People, AGY_ACCOUNTS)
+            child(Icons.Outlined.Cloud, AGY_PROVIDER)
             child(Icons.Outlined.Cloud, AGY_CLOUD)
             child(Icons.Outlined.Lock, AGY_PRIVACY)
             child(Icons.Outlined.Security, COMMANDS)

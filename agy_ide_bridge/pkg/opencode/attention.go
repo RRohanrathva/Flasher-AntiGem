@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -20,13 +19,13 @@ import (
 // the step a session is on, and how its runs end. The bridge follows OpenCode's event stream (one for every session)
 // only while the OpenCode server it started runs: nothing when OpenCode is not used.
 
-// watchEvents follows the event stream of the server started on [port] until that server exits.
-func (m *Manager) watchEvents(port int, password string, exited <-chan struct{}) {
+// watchEvents follows the original server until it exits, even across a restart.
+func (m *Manager) watchEvents(address, password string, exited <-chan struct{}) {
 	defer attention.Default().AgentGone(attention.OpenCode, "")
 	final := map[string]string{}
 	backoff := time.Second
 	for {
-		connected := m.readEvents(port, password, exited, final)
+		connected := m.readEvents(address, password, exited, final)
 		if connected {
 			backoff = time.Second
 		}
@@ -42,7 +41,7 @@ func (m *Manager) watchEvents(port int, password string, exited <-chan struct{})
 }
 
 // readEvents reads the stream until it ends or the server exits; true when it got connected.
-func (m *Manager) readEvents(port int, password string, exited <-chan struct{}, final map[string]string) bool {
+func (m *Manager) readEvents(address, password string, exited <-chan struct{}, final map[string]string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -52,7 +51,7 @@ func (m *Manager) readEvents(port int, password string, exited <-chan struct{}, 
 		case <-ctx.Done():
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/event", port), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/api/event", nil)
 	if err != nil {
 		return false
 	}

@@ -1,5 +1,6 @@
 package ai.antigem.ui.chat
 
+import ai.antigem.data.agent.agy.AgyProvider
 import ai.antigem.theme.ChatType
 import ai.antigem.theme.EtaSurface
 import ai.antigem.theme.LocalChatScheme
@@ -707,6 +708,9 @@ fun ChatScreen(
     }
 
     val agyAuthInfo by viewModel.agyAuthInfo.collectAsState()
+    val agyProvider by AgyProvider.state.collectAsState()
+    val customAgy = (agyProvider.enabled || agyProvider.pending) && AgyProvider.local()
+    val openAgyProvider: () -> Unit = { navigation.settings(SettingsLaunch(SettingsSection.AGY_PROVIDER)) }
     val isAuthBusy by viewModel.isAuthBusy.collectAsState()
 
     // Per-agent health for the status dot, accounts, new-chat picker and empty chat (only enabled agents)
@@ -778,7 +782,9 @@ fun ChatScreen(
             },
             onRestartServer = restartLocalServer,
             notInstalled = agyNotInstalled,
-            onInstall = installAgy
+            onInstall = installAgy,
+            customProvider = customAgy,
+            onProvider = openAgyProvider
         )
     } else null
     val claudeEntry = if (ai.antigem.domain.model.AgentKind.CLAUDE in enabledAgents) {
@@ -1502,6 +1508,8 @@ fun ChatScreen(
             },
             family = ai.antigem.domain.model.ModelFamily.OTHER
         )
+    } else if (customAgy && enabledModels.isEmpty()) {
+        AiModel("", if (isRefreshingModels || agyProvider.busy) L.chat.screen.loadingModels else L.chat.screen.modelsUnavailable)
     } else AiModel.findInList(enabledModels, selectedModelId, preferredModelName)
     // The picker and its animated anchor both name the model without the effort tier.
     val composerModel = remember(isAgyChat, currentModel, enabledModels) {
@@ -1900,7 +1908,7 @@ fun ChatScreen(
             authInfo = agyAuthInfo,
             isAuthBusy = isAuthBusy,
             onLogin = {
-                viewModel.loginToAgyHub(force = true)
+                if (customAgy) openAgyProvider() else viewModel.loginToAgyHub(force = true)
             },
             onLogout = {
                 viewModel.logoutFromAgyHub()
@@ -2497,7 +2505,8 @@ fun ChatScreen(
             pickerVisible = showModelSelector || showAttachmentSelector,
             restoreEditor = windowVisible && !showSettingsDialog && !showAttachFromFiles,
             agent = currentConv?.agent ?: newChatAgent,
-            isOnline = if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
+            isOnline = if (isAgyChat && customAgy) systemConnectionState.isReady && enabledModels.isNotEmpty() && currentConv?.isCloud != true
+                else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
                 else if (ai.antigem.ui.dsh.isDshChatOnScreen()) !ai.antigem.ui.dsh.dshStateOnScreen().isBlocking
                 else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.OFFLINE && codexState != ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.antigem.data.agent.codex.CodexState.DISABLED && codexState != ai.antigem.data.agent.codex.CodexState.OUTDATED
                 else if (isOpenCodeChat) !openCodeState.isBlocking else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
@@ -2505,7 +2514,7 @@ fun ChatScreen(
                 needsApiModel || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen() || isOpenCodeChat -> true
                 isCodexChat -> codexState != CodexState.SIGNED_OUT
                 isClaudeChat -> !claudeChatState.needsSignIn
-                else -> systemConnectionState.isAuth
+                else -> customAgy || systemConnectionState.isAuth
             },
             needsApiModel = needsApiModel,
             offlineMessage = if (ai.antigem.ui.local.isLocalChatOnScreen()) L.chat.screen.downloadTheRuntimeAndAModel2
@@ -2527,6 +2536,10 @@ fun ChatScreen(
                 ai.antigem.data.agent.claude.ClaudeStatus.BRIDGE_OUTDATED -> L.chat.screen.restartTheLocalServerToUse
                 else -> L.chat.screen.theLocalServerIsOfflineStart
             } else if (agyNotInstalled) L.chat.screen.antigravityAgyIsNotInstalledInstall
+            else if (customAgy && agyProvider.busy) L.common.restarting
+            else if (customAgy && currentConv?.isCloud == true) L.agyProvider.cloud
+            else if (customAgy && systemConnectionState.isReady && enabledModels.isEmpty()) L.agyProvider.empty
+            else if (customAgy && (agyProvider.pending || systemConnectionState.status == ai.antigem.data.remote.SystemStatus.ERROR)) L.agyProvider.failed
             else L.chat.screen.serverIsOfflineStartTheServer,
             selectedModel = composerModel,
             quota = currentQuota,
@@ -2623,7 +2636,7 @@ fun ChatScreen(
     var groupExpanded by remember(teamPane) { mutableStateOf(false) }
     val chatContent: @Composable (String?) -> Unit = { activeTeamChatId ->
         ai.antigem.ui.agents.BridgeVersionDialog()
-        if (pendingLoginUrl != null) {
+        if (!customAgy && pendingLoginUrl != null) {
             val targetUrl = pendingLoginUrl!!
             val remoteSignIn = AuthPreferences.currentRemoteMode
             var pastedCallback by remember(targetUrl) { mutableStateOf("") }
@@ -2729,7 +2742,7 @@ fun ChatScreen(
                 }
             )
         }
-        agyLoginIssue?.let { issue ->
+        agyLoginIssue?.takeUnless { customAgy }?.let { issue ->
             val verifyUrl = issue.verificationUrl
             AlertDialog(
                 onDismissRequest = { viewModel.clearAgyLoginIssue() },
@@ -3037,6 +3050,19 @@ fun ChatScreen(
                                 secondaryLabel = L.common.serverLogs,
                                 onSecondary = { showLocalServerOutputDialog = true }
                             )
+                        } else if (isAgyChat && customAgy && !systemConnectionState.isReady) {
+                            if (agyProvider.busy || agyEntry?.pending == true) {
+                                Text(agyEntry?.label ?: L.common.restarting)
+                            } else {
+                                ai.antigem.ui.agents.AgentSetupPrompt(
+                                    agent = ai.antigem.domain.model.AgentKind.AGY,
+                                    title = L.agyProvider.title,
+                                    message = agyEntry?.detail ?: L.agyProvider.failed,
+                                    statusColor = agyEntry?.color,
+                                    actionLabel = agyEntry?.action?.label ?: L.agyProvider.title,
+                                    onAction = agyEntry?.action?.onClick ?: openAgyProvider
+                                )
+                            }
                         } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
                             ai.antigem.data.remote.SystemStatus.CHECKING_AUTH -> {
                                 ai.antigem.ui.components.NewChatCheckingAuthPromptCard()
@@ -3574,7 +3600,7 @@ fun ChatScreen(
             onAgyCancelSignIn = { viewModel.cancelAgyLogin() },
             onAgySettings = {
                 drawerState.close()
-                navigation.settings(SettingsLaunch(SettingsSection.ANTIGRAVITY))
+                if (customAgy) openAgyProvider() else navigation.settings(SettingsLaunch(SettingsSection.ANTIGRAVITY))
             },
             onClaudeSignOut = { viewModel.claudeAccount.logout() },
             onClaudeSettings = {

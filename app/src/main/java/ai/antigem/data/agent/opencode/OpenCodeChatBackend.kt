@@ -667,6 +667,9 @@ class OpenCodeChatBackend(
 
     private fun createdSnapshot(): Set<String> = synchronized(created) { created.toSet() }
 
+    /** A fresh local draft has no web page until OpenCode creates its session. */
+    fun webSessionId(): String? = currentConversation.value?.id?.takeIf { id -> synchronized(created) { id in created } }
+
     fun refreshAgents(delayMs: Long = 0L) {
         agentsJob?.cancel()
         agentsJob = backendScope.launch {

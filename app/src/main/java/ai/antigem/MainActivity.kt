@@ -305,8 +305,8 @@ class MainActivity : ComponentActivity() {
             val switcherStyle by switcherPrefs.floatingSwitcherStyle
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherStyleSync())
             val switcherEdgeHandle = switcherStyle.equals("RIGHT_EDGE", ignoreCase = true)
-            val switcherEdgeHandleScale by switcherPrefs.floatingSwitcherEdgeHandleScale
-                .collectAsState(initial = switcherPrefs.getFloatingSwitcherEdgeHandleScaleSync())
+            val switcherAppearance by switcherPrefs.switcherAppearance
+                .collectAsState(initial = remember(switcherPrefs) { switcherPrefs.getSwitcherAppearanceSync() })
             val switcherShowLockButton by switcherPrefs.floatingSwitcherShowLockButton
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherShowLockButtonSync())
             val switcherLongPressLock by switcherPrefs.floatingSwitcherLongPressLock
@@ -315,8 +315,6 @@ class MainActivity : ComponentActivity() {
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherLongPressLockMsSync())
             val switcherTapOpensOverview = pageOverviewMode == "SWITCHER"
             val overviewPillEnabled = pageOverviewMode == "OWN_PILL"
-            val floatingSwitcherScale by switcherPrefs.floatingSwitcherScale
-                .collectAsState(initial = switcherPrefs.getFloatingSwitcherScaleSync())
             val overviewPillScale by switcherPrefs.overviewPillScale
                 .collectAsState(initial = switcherPrefs.getOverviewPillScaleSync())
             val overviewPillPosX by switcherPrefs.overviewPillPosX
@@ -926,7 +924,7 @@ class MainActivity : ComponentActivity() {
                                     savedPosXRatio = floatingSwitcherPosX,
                                     savedPosYRatio = floatingSwitcherPosY,
                                     handleIcon = floatingSwitcherHandleIcon,
-                                    scale = floatingSwitcherScale,
+                                    appearance = switcherAppearance,
                                     tapOpensOverview = switcherTapOpensOverview,
                                     onOpenOverview = togglePageOverview,
                                     positionLocked = switcherLocked,
@@ -934,7 +932,6 @@ class MainActivity : ComponentActivity() {
                                         lifecycleScope.launch { switcherPrefs.saveFloatingSwitcherLocked(locked) }
                                     },
                                     edgeHandleStyle = switcherEdgeHandle,
-                                    edgeHandleScale = switcherEdgeHandleScale,
                                     showLockButtonInPanel = switcherShowLockButton,
                                     longPressLockEnabled = switcherLongPressLock,
                                     longPressLockMs = switcherLongPressLockMs,
@@ -988,7 +985,7 @@ class MainActivity : ComponentActivity() {
                                         savedPosXRatio = overviewPillPosX,
                                         savedPosYRatio = overviewPillPosY,
                                         handleIconOverride = ai.antigem.ui.components.PageOverviewPillIcon,
-                                        scale = overviewPillScale,
+                                        appearance = ai.antigem.data.preferences.SwitcherAppearance(pillScale = overviewPillScale),
                                         tapOpensOverview = true,
                                         onOpenOverview = togglePageOverview,
                                         positionLocked = switcherLocked,

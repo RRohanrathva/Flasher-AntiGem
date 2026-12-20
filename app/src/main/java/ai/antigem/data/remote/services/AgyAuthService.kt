@@ -41,6 +41,15 @@ class AgyAuthService {
         }
     }
 
+    /** A signed-out account can return to the normal sign-in flow. Key mode needs an explicit, valid match. */
+    suspend fun matchesProvider(gemini: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val response = AgyLanguageService.GetAuthStatus().executeSafely(GetAuthStatusRequest()).getOrNull()
+            ?: return@withContext false
+        val auth = response.auth_result
+        val keyMode = auth?.auth_mode == exa.language_server_pb.AuthMode.AUTH_MODE_GEMINI_API_KEY
+        keyMode == gemini && (!gemini || auth?.has_valid_auth == true)
+    }
+
     suspend fun getLocalUserInfo(hubUrl: String = AuthPreferences.currentHubUrl): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         val req = GetLocalUserInfoRequest()
         AgyLanguageService.GetLocalUserInfo().executeSafely(req).map { res ->
@@ -60,6 +69,13 @@ class AgyAuthService {
             val authResult = authStatusRes.getOrThrow().auth_result
             val hasValidAuth = authResult?.has_valid_auth == true
 
+            if (authResult?.auth_mode == exa.language_server_pb.AuthMode.AUTH_MODE_GEMINI_API_KEY) {
+                // There is no Google profile, tier or account session to fetch in key mode.
+                return@withContext Result.success(AgyAuthInfo(
+                    status = if (hasValidAuth) AgyAuthStatus.AUTHENTICATED else AgyAuthStatus.UNAUTHENTICATED,
+                    isLoggedIn = hasValidAuth, geminiKey = true, displayName = ai.antigem.i18n.L.agyProvider.gemini
+                ))
+            }
             if (!hasValidAuth) {
                 return@withContext Result.success(
                     AgyAuthInfo(

@@ -10,6 +10,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyHubClient
+import ai.antigem.data.remote.SystemConnectionState
+import ai.antigem.data.remote.services.AgyModelService
 import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.ChatAttachment
@@ -81,7 +83,19 @@ class AgyChatBackend(
     private fun isNetworkConnected(): Boolean = isNetworkConnectedProvider()
 
     val agyBridgeService = ai.antigem.data.remote.AgyBridgeService.instance
-    val systemConnectionState: StateFlow<ai.antigem.data.remote.SystemConnectionState> = agyBridgeService.systemConnectionState
+    val systemConnectionState: StateFlow<SystemConnectionState> = combine(
+        agyBridgeService.systemConnectionState, AgyProvider.state
+    ) { conn, provider ->
+        if (conn !is SystemConnectionState.Connected || (!provider.pending && !provider.enabled) ||
+            !AgyProvider.local()) conn
+        else when {
+            provider.pending && provider.busy -> conn.copy(hubStatus = "starting", error = null)
+            provider.pending || conn.status == ai.antigem.data.remote.SystemStatus.UNAUTHENTICATED ->
+                conn.copy(error = L.agyProvider.failed)
+            conn.isAuthChecking -> conn.copy(hubStatus = "starting")
+            else -> conn
+        }
+    }.stateIn(backendScope, SharingStarted.Eagerly, agyBridgeService.systemConnectionState.value)
     val hubStatus: StateFlow<ai.antigem.data.remote.AgyHubStatus> = agyBridgeService.hubStatus
     val agyHubClient = ai.antigem.data.remote.AgyHubClient()
     val trajectoryEngine = ai.antigem.domain.chat.TrajectoryEngine(toolPreviews)
@@ -415,6 +429,7 @@ class AgyChatBackend(
         historyChunk: Boolean,
         isLiveActive: Boolean
     ) {
+        if (AgyProvider.enabled()) return
         val allowShow = if (historyChunk) _optimisticSend.value?.conversationId == conversationId else isLiveActive
         if (!allowShow && !historyChunk) return
         val err = findLatestValidationError(update) ?: return
@@ -569,6 +584,11 @@ class AgyChatBackend(
 
             if (res.isSuccess) {
                 val info = res.getOrThrow()
+                if (AgyProvider.enabled() && !info.geminiKey) {
+                    agyBridgeService.updateAuthState(false)
+                    resetQuotaState()
+                    return@launch
+                }
                 val emailSwitched = info.isLoggedIn && info.email.isNotBlank() &&
                     !info.email.equals(emailBefore, ignoreCase = true)
                 _agyAuthInfo.value = info
@@ -578,7 +598,7 @@ class AgyChatBackend(
                     _isAuthBusy.value = false
                     _pendingLoginUrl.value = null
                     loginPollJob?.cancel()
-                    if (emailSwitched || (accountChanged && emailBefore == null)) {
+                    if (info.geminiKey || emailSwitched || (accountChanged && emailBefore == null)) {
                         quotaAfterRunJob?.cancel()
                         resetQuotaState()
                     }
@@ -592,7 +612,7 @@ class AgyChatBackend(
                     quotaAfterRunJob?.cancel()
                     resetQuotaState()
                     if (userInitiated) {
-                        _authFeedbackMessage.tryEmit("Not signed in.")
+                        _authFeedbackMessage.tryEmit(if (AgyProvider.enabled()) L.agyProvider.failed else "Not signed in.")
                     }
                 }
             } else {
@@ -647,6 +667,7 @@ class AgyChatBackend(
     }
 
     fun loginToAgyHub(force: Boolean = false) {
+        if (AgyProvider.enabled() || AgyProvider.blocked()) return
         if (_isAuthBusy.value && !force) return
         if (!isNetworkConnected()) {
             _authFeedbackMessage.tryEmit("Cannot sign in: no internet connection.")
@@ -705,6 +726,7 @@ class AgyChatBackend(
     }
 
     fun logoutFromAgyHub() {
+        if (AgyProvider.enabled() || AgyProvider.blocked()) return
         if (_isAuthBusy.value) return
         stopLoginAttempt()
         _isAuthBusy.value = true
@@ -762,6 +784,7 @@ class AgyChatBackend(
 
     /** Only the quota summary (not the model list, so no spinner); runs ending close together refresh once. */
     private fun refreshQuotaAfterRun() {
+        if (AgyProvider.enabled() || AgyProvider.blocked()) return
         quotaAfterRunJob?.cancel()
         quotaAfterRunJob = backendScope.launch {
             delay(3_000) // the server books a run's usage a moment after it ends
@@ -845,6 +868,30 @@ class AgyChatBackend(
 
     /** Starts hub monitoring, conversation sync and auth checks (formerly ChatViewModel.init). */
     fun start() {
+        backendScope.launch {
+            AgyProvider.state.map { it.pending to it.generation }.distinctUntilChanged().collect { (pending, generation) ->
+                if ((!pending && generation == 0L) || !AgyProvider.local()) return@collect
+                stopLoginAttempt()
+                _isAuthBusy.value = false
+                _agyLoginIssue.value = null
+                authCheckJob?.cancel()
+                refreshQuotasJob?.cancel()
+                quotaAfterRunJob?.cancel()
+                _isRefreshingModels.value = false
+                resetQuotaState()
+                chatModels.clear()
+                pickedModelId = ""
+                AgyModelService.clearModelRegistry()
+                _availableModels.value = emptyList()
+                _enabledModels.value = emptyList()
+                _selectedModelId.value = ""
+                _agyAuthInfo.value = AgyHubClient.AgyAuthInfo(geminiKey = AgyProvider.enabled())
+                if (!pending) {
+                    _enabledModelIds.value = authPrefs.enabledModelIds.firstOrNull()
+                    checkAgyAuthStatus(accountChanged = true)
+                }
+            }
+        }
         // 1. Hub status live monitoring via WebSocket
         backendScope.launch {
             while (currentCoroutineContext().isActive) {
@@ -904,7 +951,7 @@ class AgyChatBackend(
 
         backendScope.launch {
             agyBridgeService.loginUrlEvents.distinctUntilChanged().collect { url ->
-                if (url.isNotBlank()) {
+                if (url.isNotBlank() && !AgyProvider.enabled() && !AgyProvider.blocked()) {
                     _pendingLoginUrl.value = url
                     // a sign-in has started (even one the server started): show "Signing in…" until it finishes
                     if (!_isAuthBusy.value && !_agyAuthInfo.value.isLoggedIn) startLoginPoll(AuthPreferences.currentHubUrl)
@@ -1071,6 +1118,7 @@ class AgyChatBackend(
     }
 
     private fun syncCloudConversations(force: Boolean) {
+        if (AgyProvider.enabled() || AgyProvider.blocked()) return
         // the cloud project list loaded (the hub is ready for cloud calls): restart a cloud list that never got going
         AgyCloud.onAvailable = { if (!cloudSyncHealthy) syncCloudConversations(force = true) }
         // Settings → Antigravity → Cloud agents switched on or off
@@ -1364,7 +1412,7 @@ class AgyChatBackend(
         val defaultProjPath = ai.antigem.data.daemon.IdeDaemonManager.activeProject.value?.path ?: ""
         val defaultWorkspaceUri = ai.antigem.data.remote.HostFileUri.of(defaultProjPath)
         // a cloud project picked in the project chooser: the chat runs in Google's cloud (Remote Agents)
-        val cloudProject = AgyCloud.selectedProjectId.value?.takeIf { AgyCloud.enabled.value }
+        val cloudProject = AgyCloud.selectedProjectId.value?.takeIf { AgyCloud.enabled.value && !AgyProvider.enabled() }
         val newConv = draft ?: Conversation(
             id = UUID.randomUUID().toString(),
             title = "New Chat",
@@ -1436,6 +1484,7 @@ class AgyChatBackend(
      * chat on screen moves there too while nothing was sent in it yet.
      */
     fun setNewChatCloudProject(projectId: String?) {
+        if (projectId != null && AgyProvider.enabled()) return
         AgyCloud.select(projectId)
         val conv = _currentConversation.value ?: return
         if (conv.agent != AgentKind.AGY || _messages.value.isNotEmpty() || conv.cloudProjectId == projectId) return
@@ -2058,6 +2107,13 @@ class AgyChatBackend(
         if (content.isBlank() && (delivery?.message?.attachments ?: _attachments.value).isEmpty()) return
 
         val state = systemConnectionState.value
+        if (AgyProvider.blocked() || (AgyProvider.enabled() && (!state.isReady || !_agyAuthInfo.value.geminiKey ||
+                _availableModels.value.none { it.id == _selectedModelId.value } || _currentConversation.value?.cloudProjectId != null))) {
+            val warning = if (_currentConversation.value?.cloudProjectId != null) L.agyProvider.cloud else L.agyProvider.failed
+            android.widget.Toast.makeText(application, warning, android.widget.Toast.LENGTH_SHORT).show()
+            delivery?.rejected()
+            return
+        }
         if (!state.canSend) {
             val reason = when (state.status) {
                 ai.antigem.data.remote.SystemStatus.OFFLINE -> L.agent.agyChatBackend.serverIsOfflinePleaseStartThe
@@ -2925,6 +2981,7 @@ class AgyChatBackend(
     }
 
     fun applyQuotaSummary(summary: ai.antigem.domain.model.QuotaSummaryResponse) {
+        if (AgyProvider.enabled() || AgyProvider.blocked()) return
         _quotaSummary.value = summary
         recomputeQuotas()
     }
@@ -2950,6 +3007,9 @@ class AgyChatBackend(
     }
 
     fun refreshQuotas(force: Boolean = true, showToastFeedback: Boolean = false) {
+        if (AgyProvider.blocked()) return
+        val gemini = AgyProvider.enabled()
+        if (gemini && (!_agyAuthInfo.value.geminiKey || !_agyAuthInfo.value.isLoggedIn)) return
         refreshQuotasJob?.cancel()
         val job = backendScope.launch(start = CoroutineStart.LAZY) {
             _isRefreshingModels.value = true
@@ -2958,13 +3018,21 @@ class AgyChatBackend(
             try {
                 val hubUrl = AuthPreferences.currentHubUrl
                 val modelsDeferred = async { agyHubClient.getAvailableModels(forceRefresh = force, hubUrl = hubUrl) }
-                val quotasDeferred = async { agyHubClient.retrieveUserQuotaSummary(forceRefresh = force, hubUrl = hubUrl) }
+                val quotasDeferred = if (gemini) null else async { agyHubClient.retrieveUserQuotaSummary(forceRefresh = force, hubUrl = hubUrl) }
 
                 val modelsRes = modelsDeferred.await()
-                val quotasRes = quotasDeferred.await()
+                val quotasRes = quotasDeferred?.await()
+                currentCoroutineContext().ensureActive()
+                if (AgyProvider.blocked() || gemini != AgyProvider.enabled()) return@launch
 
                 if (modelsRes.isSuccess) {
                     val models = modelsRes.getOrThrow()
+                    if (gemini && models.isEmpty()) {
+                        _availableModels.value = emptyList()
+                        _enabledModels.value = emptyList()
+                        _selectedModelId.value = ""
+                        failureError = L.agyProvider.empty
+                    }
                     if (models.isNotEmpty()) {
                         ai.antigem.data.remote.AgyHubClient.updateModelRegistry(models)
                         _availableModels.value = models
@@ -2999,12 +3067,17 @@ class AgyChatBackend(
                             }
                         }
 
+                        if (pickedModelId.isBlank()) pickedModelId = _selectedModelId.value
                         recomputeEnabledModels()
                     }
                 } else {
                     failureError = modelsRes.exceptionOrNull()?.message
                 }
 
+                if (quotasRes == null) {
+                    resetQuotaState()
+                    return@launch
+                }
                 if (quotasRes.isSuccess) {
                     applyQuotaSummary(quotasRes.getOrThrow())
                 } else {
@@ -3040,7 +3113,7 @@ class AgyChatBackend(
                                 L.agent.agyChatBackend.failedToRefreshFailureerror(failureError)
                             }
                             android.widget.Toast.makeText(application, msg, android.widget.Toast.LENGTH_LONG).show()
-                        } else {
+                        } else if (!gemini) {
                             android.widget.Toast.makeText(application, L.agent.agyChatBackend.quotasModelsRefreshed, android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }

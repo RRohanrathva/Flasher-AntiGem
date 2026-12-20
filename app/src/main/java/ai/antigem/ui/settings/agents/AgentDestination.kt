@@ -46,16 +46,28 @@ internal fun AgentDestination(
                 val status = statuses.firstOrNull { it.agent == AgentKind.AGY }
                 val auth = vm.agyAuthInfo.homeValue()
                 AgentTarget(ai.antigem.i18n.L.common.antigravity)
-                if (section == AGY_ACCOUNT) AgyAccountCard(status, auth, { vm.logoutFromAgyHub() }, { vm.cancelAgyLogin() })
+                val provider = ai.antigem.data.agent.agy.AgyProvider.state.homeValue()
+                if ((provider.enabled || provider.pending) && ai.antigem.data.agent.agy.AgyProvider.local()) {
+                    AgentCard {
+                        androidx.compose.material3.Text(when {
+                            provider.busy -> ai.antigem.i18n.L.common.restarting
+                            provider.pending -> ai.antigem.i18n.L.agyProvider.failed
+                            else -> ai.antigem.i18n.L.agyProvider.active
+                        })
+                    }
+                } else if (section == AGY_ACCOUNT) AgyAccountCard(status, auth, { vm.logoutFromAgyHub() }, { vm.cancelAgyLogin() })
                 else AgyAccountsCard(status, auth)
             }
+            AGY_PROVIDER -> AgyProviderPage(vm.agyBackend)
             AGY_PRIVACY -> AgentColumn {
                 AgyHubConnectionCard()
                 AgyTelemetryCard()
                 AgyBrowserAccessCard()
             }
             AGY_CLOUD -> AgentColumn {
-                ai.antigem.ui.cloud.AgyCloudSettingsCard { project ->
+                if (ai.antigem.data.agent.agy.AgyProvider.state.homeValue().enabled && ai.antigem.data.agent.agy.AgyProvider.local()) {
+                    AgentCard { androidx.compose.material3.Text(ai.antigem.i18n.L.agyProvider.cloud) }
+                } else ai.antigem.ui.cloud.AgyCloudSettingsCard { project ->
                     if (nav.visit.id == visit.id && !nav.searchOpen && AgyCloud.enabled.value) {
                         AgyCloud.select(project)
                         vm.startNewChat(AgentKind.AGY, useSharedDraft = true)

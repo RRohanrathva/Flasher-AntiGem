@@ -52,6 +52,14 @@ class AgyModelService {
         fun modelEnumForCloudName(name: String?): String? =
             name?.takeIf { it.isNotBlank() }?.let { slugToModelEnum[modelSlug(it)] }
 
+        fun clearModelRegistry() {
+            keyToModelEnum.clear()
+            nameToModelEnum.clear()
+            slugToModelEnum.clear()
+            allValidEnums.clear()
+            defaultModelEnum = ""
+        }
+
         fun updateModelRegistry(models: List<AiModel>) {
             if (models.isEmpty()) return
             models.forEach { m ->
@@ -149,6 +157,7 @@ class AgyModelService {
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<List<AiModel>> = withContext(Dispatchers.IO) {
         try {
+            val gemini = ai.antigem.data.agent.agy.AgyProvider.enabled()
             val req = GetAvailableModelsRequest(force_refresh = forceRefresh)
             val res = AgyLanguageService.GetAvailableModels().executeSafely(req)
             if (!res.isSuccess) {
@@ -189,6 +198,7 @@ class AgyModelService {
                 if (details.is_internal) continue
 
                 val displayName = details.display_name.ifBlank { key }
+                if (gemini && !key.contains("gemini", true) && !displayName.contains("gemini", true)) continue
                 val modelEnum = details.model
                 val modelEnumName = if (modelEnum != Model.MODEL_UNSPECIFIED) {
                     modelEnum.name
@@ -243,7 +253,6 @@ class AgyModelService {
                 )
             }
 
-            updateModelRegistry(resultList)
             Result.success(resultList)
         } catch (e: Exception) {
             Log.e(TAG, "getAvailableModels failed: ${e.message}")

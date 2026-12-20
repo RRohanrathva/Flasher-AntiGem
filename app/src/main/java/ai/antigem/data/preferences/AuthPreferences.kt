@@ -3,8 +3,12 @@ package ai.antigem.data.preferences
 import ai.antigem.data.remote.core.BridgeProtocol
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import ai.antigem.data.agent.agy.AgyProvider
 import androidx.datastore.preferences.core.Preferences
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -115,6 +119,10 @@ class AuthPreferences(private val context: Context) {
         val AGY_BRIDGE_HTTP_URL = stringPreferencesKey("agy_bridge_http_url")
         val AGY_HUB_URL = stringPreferencesKey("agy_hub_url")
         val USE_SSH_TERMINAL = androidx.datastore.preferences.core.booleanPreferencesKey("use_ssh_terminal")
+        private val GEMINI_MODEL_ID = stringPreferencesKey("agy_gemini_model_id")
+        private val GEMINI_MODEL_KEY = stringPreferencesKey("agy_gemini_model_key")
+        private val GEMINI_MODEL_NAME = stringPreferencesKey("agy_gemini_model_name")
+        private val GEMINI_ENABLED_MODELS = androidx.datastore.preferences.core.stringSetPreferencesKey("agy_gemini_enabled_models")
         val PREFERRED_MODEL_ID = stringPreferencesKey("preferred_model_id")
         val PREFERRED_MODEL_KEY = stringPreferencesKey("preferred_model_key")
         val PREFERRED_MODEL_NAME = stringPreferencesKey("preferred_model_name")
@@ -146,7 +154,12 @@ class AuthPreferences(private val context: Context) {
         val FLOATING_SWITCHER_KEEP_ABOVE_INPUT = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_keep_above_input")
         val FLOATING_SWITCHER_LOCKED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_locked")
         val FLOATING_SWITCHER_STYLE = stringPreferencesKey("floating_switcher_style") // "PILL" (default) or "RIGHT_EDGE"
-        val FLOATING_SWITCHER_EDGE_HANDLE_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_edge_handle_scale")
+        val EDGE_DESIGN = stringPreferencesKey("floating_switcher_edge_design")
+        val EDGE_EXPANSION = stringPreferencesKey("floating_switcher_edge_expansion")
+        val EDGE_IDLE_OPACITY = floatPreferencesKey("floating_switcher_edge_idle_opacity")
+        val FLOATING_SWITCHER_EDGE_HANDLE_SCALE = floatPreferencesKey("floating_switcher_edge_handle_scale")
+        val SWITCHER_PILL_SCALE = floatPreferencesKey("floating_switcher_pill_scale")
+        val SWITCHER_ICON_SCALE = floatPreferencesKey("floating_switcher_icon_scale")
         val FLOATING_SWITCHER_SHOW_LOCK_BUTTON = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_show_lock_button")
         val FLOATING_SWITCHER_LONG_PRESS_LOCK = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_long_press_lock")
         val FLOATING_SWITCHER_LONG_PRESS_LOCK_MS = androidx.datastore.preferences.core.intPreferencesKey("floating_switcher_long_press_lock_ms")
@@ -418,6 +431,7 @@ class AuthPreferences(private val context: Context) {
 
         /** Settings that also live in the SharedPreferences copy, with the same names and types. */
         private val MIRRORED_STRINGS = listOf(
+            FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
             AGY_BINARY_PATH, AGY_BRIDGE_BINARY_PATH, AGY_BRIDGE_HTTP_URL, AGY_HUB_URL, APP_THEME_MODE, CHAT_HEADER_ITEMS,
             CHROOT_USERNAME, CLAUDE_BINARY_PATH, ENVIRONMENT_TYPE, FLOATING_SWITCHER_HANDLE_ICON, FLOATING_SWITCHER_ITEMS,
             FLOATING_SWITCHER_ORIENTATION, PAGE_OVERVIEW_LAYOUT, PAGE_OVERVIEW_MODE, SECURITY_TOKEN, TERMINAL_CURSOR_STYLE,
@@ -432,6 +446,7 @@ class AuthPreferences(private val context: Context) {
         )
         private val MIRRORED_INTS = listOf(FLOATING_SWITCHER_AUTO_COLLAPSE_SEC, GROUP_STEPS_MIN, TERMINAL_BUFFER_SIZE, TERMINAL_FONT_SIZE)
         private val MIRRORED_FLOATS = listOf(
+            EDGE_IDLE_OPACITY, FLOATING_SWITCHER_EDGE_HANDLE_SCALE, SWITCHER_PILL_SCALE, SWITCHER_ICON_SCALE,
             APP_FONT_SCALE, FLOATING_SWITCHER_POS_X, FLOATING_SWITCHER_POS_Y, FLOATING_SWITCHER_SCALE,
             OVERVIEW_PILL_POS_X, OVERVIEW_PILL_POS_Y, OVERVIEW_PILL_SCALE,
         )
@@ -514,9 +529,14 @@ class AuthPreferences(private val context: Context) {
 
     val groupChatsByWorkspace: Flow<Boolean> = context.dataStore.data.map { it[GROUP_CHATS_BY_WORKSPACE] ?: false }
 
-    val preferredModelId: Flow<String?> = context.dataStore.data.map { it[PREFERRED_MODEL_ID] }
-    val preferredModelKey: Flow<String?> = context.dataStore.data.map { it[PREFERRED_MODEL_KEY] }
-    val preferredModelName: Flow<String?> = context.dataStore.data.map { it[PREFERRED_MODEL_NAME] }
+    private fun <T> agySetting(account: Preferences.Key<T>, gemini: Preferences.Key<T>): Flow<T?> =
+        combine(context.dataStore.data, AgyProvider.state) { prefs, provider ->
+            prefs[if (provider.enabled && AgyProvider.local()) gemini else account]
+        }.distinctUntilChanged()
+
+    val preferredModelId = agySetting(PREFERRED_MODEL_ID, GEMINI_MODEL_ID)
+    val preferredModelKey = agySetting(PREFERRED_MODEL_KEY, GEMINI_MODEL_KEY)
+    val preferredModelName = agySetting(PREFERRED_MODEL_NAME, GEMINI_MODEL_NAME)
     val useSshTerminal: Flow<Boolean> = context.dataStore.data.map { 
         it[USE_SSH_TERMINAL] ?: false
     }
@@ -553,7 +573,7 @@ class AuthPreferences(private val context: Context) {
 
     fun getThemeModeSync(): String = readThemeModeSync(context)
 
-    val enabledModelIds: Flow<Set<String>?> = context.dataStore.data.map { it[ENABLED_MODELS] }
+    val enabledModelIds = agySetting(ENABLED_MODELS, GEMINI_ENABLED_MODELS)
     val isDevModeEnabled: Flow<Boolean> = context.dataStore.data.map { it[IS_DEV_MODE_ENABLED] ?: false }
     val chatFontScale: Flow<Float> = context.dataStore.data.map { it[CHAT_FONT_SCALE] ?: 1.0f }
 
@@ -873,7 +893,7 @@ class AuthPreferences(private val context: Context) {
 
     suspend fun saveEnabledModelIds(ids: Set<String>) {
         context.dataStore.edit { prefs ->
-            prefs[ENABLED_MODELS] = ids
+            prefs[if (AgyProvider.enabled()) GEMINI_ENABLED_MODELS else ENABLED_MODELS] = ids
         }
     }
 
@@ -1192,12 +1212,13 @@ class AuthPreferences(private val context: Context) {
 
     suspend fun savePreferredModel(modelId: String, modelKey: String = "", displayName: String = "") {
         context.dataStore.edit { prefs ->
-            prefs[PREFERRED_MODEL_ID] = modelId
+            val gemini = AgyProvider.enabled()
+            prefs[if (gemini) GEMINI_MODEL_ID else PREFERRED_MODEL_ID] = modelId
             if (modelKey.isNotBlank()) {
-                prefs[PREFERRED_MODEL_KEY] = modelKey
+                prefs[if (gemini) GEMINI_MODEL_KEY else PREFERRED_MODEL_KEY] = modelKey
             }
             if (displayName.isNotBlank()) {
-                prefs[PREFERRED_MODEL_NAME] = displayName
+                prefs[if (gemini) GEMINI_MODEL_NAME else PREFERRED_MODEL_NAME] = displayName
             }
         }
     }
@@ -1313,18 +1334,42 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { it[FLOATING_SWITCHER_STYLE] = style }
     }
 
-    /** Size multiplier for the right-edge handle tab & arrow (0.7..2.0, default 1.0). */
-    val floatingSwitcherEdgeHandleScale: Flow<Float> = context.dataStore.data
-        .map { (it[FLOATING_SWITCHER_EDGE_HANDLE_SCALE] ?: 1f).coerceIn(0.7f, 2f) }
-
-    fun getFloatingSwitcherEdgeHandleScaleSync(): Float =
-        syncPrefs.getFloat("floating_switcher_edge_handle_scale", 1f).coerceIn(0.7f, 2f)
-
-    suspend fun saveFloatingSwitcherEdgeHandleScale(scale: Float) {
-        val clamped = scale.coerceIn(0.7f, 2f)
-        syncPrefs.edit().putFloat("floating_switcher_edge_handle_scale", clamped).apply()
-        context.dataStore.edit { it[FLOATING_SWITCHER_EDGE_HANDLE_SCALE] = clamped }
+    val switcherAppearance: Flow<SwitcherAppearance> = context.dataStore.data.map { p ->
+        SwitcherAppearance.restored(
+            p[EDGE_DESIGN], p[EDGE_EXPANSION], p[EDGE_IDLE_OPACITY], p[FLOATING_SWITCHER_EDGE_HANDLE_SCALE],
+            p[SWITCHER_PILL_SCALE], p[SWITCHER_ICON_SCALE], p[FLOATING_SWITCHER_SCALE]
+        )
     }
+
+    fun getSwitcherAppearanceSync(): SwitcherAppearance = with(syncPrefs) {
+        fun read(key: Preferences.Key<Float>) = if (contains(key.name)) getFloat(key.name, 1f) else null
+        SwitcherAppearance.restored(
+            getString(EDGE_DESIGN.name, null), getString(EDGE_EXPANSION.name, null),
+            read(EDGE_IDLE_OPACITY), read(FLOATING_SWITCHER_EDGE_HANDLE_SCALE),
+            read(SWITCHER_PILL_SCALE), read(SWITCHER_ICON_SCALE), read(FLOATING_SWITCHER_SCALE)
+        )
+    }
+
+    suspend fun saveEdgeDesign(design: EdgeHandleDesign) {
+        syncPrefs.edit().putString(EDGE_DESIGN.name, design.name).apply()
+        context.dataStore.edit { it[EDGE_DESIGN] = design.name }
+    }
+
+    suspend fun saveEdgeExpansion(layout: EdgeExpansion) {
+        syncPrefs.edit().putString(EDGE_EXPANSION.name, layout.name).apply()
+        context.dataStore.edit { it[EDGE_EXPANSION] = layout.name }
+    }
+
+    private suspend fun saveSwitcherValue(key: Preferences.Key<Float>, value: Float) {
+        syncPrefs.edit().putFloat(key.name, value).apply()
+        context.dataStore.edit { it[key] = value }
+    }
+
+    suspend fun saveEdgeIdleOpacity(value: Float) = saveSwitcherValue(EDGE_IDLE_OPACITY, value.coerceIn(.1f, 1f))
+    suspend fun saveFloatingSwitcherEdgeHandleScale(scale: Float) =
+        saveSwitcherValue(FLOATING_SWITCHER_EDGE_HANDLE_SCALE, scale.coerceIn(.7f, 2f))
+    suspend fun saveFloatingSwitcherScale(scale: Float) = saveSwitcherValue(SWITCHER_PILL_SCALE, scale.coerceIn(.6f, 1.4f))
+    suspend fun saveSwitcherIconScale(scale: Float) = saveSwitcherValue(SWITCHER_ICON_SCALE, scale.coerceIn(.6f, 1.4f))
 
     /** On (default): show the lock button inside the expanded switcher panel. */
     val floatingSwitcherShowLockButton: Flow<Boolean> = context.dataStore.data
@@ -1469,17 +1514,6 @@ class AuthPreferences(private val context: Context) {
     suspend fun savePageOverviewMode(mode: String) {
         syncPrefs.edit().putString("page_overview_mode", mode).apply()
         context.dataStore.edit { it[PAGE_OVERVIEW_MODE] = mode }
-    }
-
-    /** Size of the switcher (pill and panel together); 1 = normal. */
-    val floatingSwitcherScale: Flow<Float> = context.dataStore.data
-        .map { it[FLOATING_SWITCHER_SCALE] ?: 1f }
-
-    fun getFloatingSwitcherScaleSync(): Float = syncPrefs.getFloat("floating_switcher_scale", 1f)
-
-    suspend fun saveFloatingSwitcherScale(scale: Float) {
-        syncPrefs.edit().putFloat("floating_switcher_scale", scale).apply()
-        context.dataStore.edit { it[FLOATING_SWITCHER_SCALE] = scale }
     }
 
     /** The page overview can be opened, so page pictures are worth taking. */

@@ -62,6 +62,10 @@ type HubManager struct {
 	// BlockTelemetry (--no-telemetry) blocks Clearcut uploads from hubs launched by this manager.
 	BlockTelemetry bool
 
+	// Only configured by the phone's private socket. Never part of the bridge environment or status.
+	geminiKey       string
+	providerPending bool
+
 	HubPort        string
 	WorkspaceDir   string
 	AppDataDir     string
@@ -595,13 +599,17 @@ func (m *HubManager) Start() error {
 		return fmt.Errorf("Antigravity is turned off in the app")
 	}
 	m.mu.Lock()
-	if m.Headless {
+	if m.Headless || m.geminiKey != "" || m.providerPending {
 		select {
 		case <-m.monitorStop:
 			m.mu.Unlock()
 			return context.Canceled
 		default:
 		}
+	}
+	if m.providerPending {
+		m.mu.Unlock()
+		return errors.New("waiting for the local Antigravity provider")
 	}
 	m.agyMissing = false
 	// our own agy --hub is already starting or running: the app's Install and the monitor (agy appeared) can both start
@@ -612,7 +620,7 @@ func (m *HubManager) Start() error {
 	}
 	// 1. Check if already active and responding to RPC requests
 	if m.isHubReady() {
-		if m.Headless {
+		if m.Headless || m.geminiKey != "" {
 			m.setStatusLocked(HubStatusError, "hub port occupied")
 			m.mu.Unlock()
 			return errors.New("hub port occupied")
@@ -687,6 +695,11 @@ func (m *HubManager) Start() error {
 		"--app_data_dir=" + m.DataDirName(),
 	}
 
+	key := m.geminiKey
+	if key != "" {
+		// Apply the persisted phone choice on every launch without changing standalone terminal logins.
+		args = append(args, `--settings={"modelProvider":"gemini"}`)
+	}
 	wsDir := m.WorkspaceDir
 	if wsDir == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -771,6 +784,19 @@ func (m *HubManager) Start() error {
 		}
 		cmd.Env = append(cmd.Env, proxyEnv...)
 		handleLine = func(line string) { m.handleHubLine(redact(line)) }
+	}
+
+	if key != "" {
+		// Do not forward a personal key to an inherited custom gateway.
+		env := cmd.Env[:0]
+		for _, item := range cmd.Env {
+			if !strings.HasPrefix(item, "GOOGLE_GEMINI_BASE_URL=") && !strings.HasPrefix(item, "GEMINI_API_KEY=") {
+				env = append(env, item)
+			}
+		}
+		cmd.Env = append(env, "GEMINI_API_KEY="+key)
+		next := handleLine
+		handleLine = func(line string) { next(strings.ReplaceAll(line, key, "[redacted]")) }
 	}
 
 	var stdoutPipe, stderrPipe io.ReadCloser
@@ -890,7 +916,7 @@ func (m *HubManager) Start() error {
 	if ready {
 		tok := m.FetchCsrfToken()
 		m.mu.Lock()
-		if m.Headless && !m.isRunning {
+		if m.cmd != cmd || !m.isRunning {
 			m.mu.Unlock()
 			return context.Canceled
 		}
@@ -985,6 +1011,10 @@ func (m *HubManager) StopForUninstall() error {
 // fresh hub so agy runs full post-auth feature initialization. External, disabled, or stopped hubs run beforeStart in
 // place without forcing a hub launch.
 func (m *HubManager) RestartWith(beforeStart func() error) error {
+	return m.restartWith(beforeStart, false)
+}
+
+func (m *HubManager) restartWith(beforeStart func() error, providerChange bool) error {
 	m.restartMu.Lock()
 	defer m.restartMu.Unlock()
 
@@ -994,6 +1024,20 @@ func (m *HubManager) RestartWith(beforeStart func() error) error {
 	cmd := m.cmd
 	cancel := m.cancel
 	doneChan := m.processDone
+	if providerChange && (disabled || isExternal || (m.isRunning && cmd == nil)) {
+		m.mu.Unlock()
+		return errors.New("provider requires a managed hub")
+	}
+	if providerChange {
+		select {
+		case <-m.monitorStop:
+			m.mu.Unlock()
+			return context.Canceled
+		default:
+		}
+		// The monitor and installer can also call Start. Keep them out until the old process has exited.
+		m.providerPending = true
+	}
 	shouldRestart := !disabled && !isExternal && (m.isRunning || m.ownHubAliveLocked())
 	if shouldRestart {
 		m.isRunning = false
@@ -1003,19 +1047,24 @@ func (m *HubManager) RestartWith(beforeStart func() error) error {
 	}
 	m.mu.Unlock()
 
-	if !shouldRestart {
+	if !shouldRestart && !providerChange {
 		if beforeStart != nil {
 			return beforeStart()
 		}
 		return nil
 	}
 
-	terminateHubProcess(cmd, cancel, doneChan)
+	if shouldRestart {
+		terminateHubProcess(cmd, cancel, doneChan)
+	}
 	// a force-killed hub: give its exit a moment to be reported before the next start
 	if doneChan != nil {
 		select {
 		case <-doneChan:
 		case <-time.After(1500 * time.Millisecond):
+			if providerChange {
+				return errors.New("previous Antigravity hub has not exited")
+			}
 		}
 	}
 

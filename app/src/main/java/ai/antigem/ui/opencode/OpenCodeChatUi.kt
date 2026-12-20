@@ -131,6 +131,7 @@ fun openCodeAgentIcon(id: String): ImageVector = when (id) {
 /** OpenCode controls for agent, approval mode, effort and thinking. */
 @Composable
 fun OpenCodeControlsStrip(backend: OpenCodeChatBackend) {
+    var browserDialog by remember(backend) { mutableStateOf(false) }
     val agents by backend.agents.collectAsState()
     val agent by backend.agent.collectAsState()
     val mode by backend.permissionMode.collectAsState()
@@ -191,5 +192,7 @@ fun OpenCodeControlsStrip(backend: OpenCodeChatBackend) {
                 ).show()
             }
         }
+        Action(L.common.browser, Icons.Outlined.Language) { browserDialog = true }
     }
+    if (browserDialog) OpenCodeBrowserDialog(backend) { browserDialog = false }
 }
