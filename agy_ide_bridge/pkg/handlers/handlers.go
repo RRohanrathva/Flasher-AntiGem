@@ -1759,6 +1759,8 @@ func (h *Handler) FileSaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = expandHome(req.Path)
+	editorFileWrites.Lock()
+	defer editorFileWrites.Unlock()
 
 	// Hash Conflict Check
 	if req.ExpectedHash != "" && !req.Force {
@@ -1798,24 +1800,37 @@ func writeFileKeepMode(path string, data []byte) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
+	return stageEditorFile(path, data, nil)
+}
+
+// Keep the staged file in the same directory so the final rename replaces one file atomically.
+func stageEditorFile(path string, data []byte, beforeCommit func() error) error {
 	mode := os.FileMode(0644)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, mode); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".antigem-save-*")
+	if err != nil {
 		return err
 	}
-	// WriteFile's mode is reduced by the umask; set the original one exactly
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		_ = os.Remove(tmpPath)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return nil
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (h *Handler) FilePatchHandler(w http.ResponseWriter, r *http.Request) {
@@ -1825,6 +1840,8 @@ func (h *Handler) FilePatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = expandHome(req.Path)
+	editorFileWrites.Lock()
+	defer editorFileWrites.Unlock()
 
 	raw, err := os.ReadFile(req.Path)
 	if err != nil {

@@ -1,6 +1,9 @@
 package ai.antigem.ui.ide
 
 import ai.antigem.ui.components.AppDropdownMenu
+import ai.antigem.ui.components.ChatMenuDivider
+import ai.antigem.ui.components.ChatMenuRow
+import ai.antigem.ui.components.ToolMore
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -18,6 +21,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,6 +40,7 @@ import androidx.core.content.FileProvider
 import ai.antigem.data.daemon.FileNode
 import ai.antigem.data.daemon.IdeApiClient
 import ai.antigem.data.daemon.ProjectItem
+import ai.antigem.data.daemon.ProjectSearchHit
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.ui.components.AppToastHelper
@@ -51,16 +56,21 @@ import ai.antigem.i18n.L
 
 enum class SidebarTab {
     EXPLORER,
+    SEARCH,
     SOURCE_CONTROL
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectSidebar(
+internal fun ProjectSidebar(
     projects: List<ProjectItem>,
     activeProject: ProjectItem?,
     fileTree: IdeFileTreeState,
     activeFilePath: String?,
+    selectedTab: SidebarTab,
+    onSelectTab: (SidebarTab) -> Unit,
+    searchEnabled: Boolean,
+    onOpenSearchHit: (ProjectSearchHit) -> Unit,
     /** The file being opened (its row shows a spinner). */
     openingPath: String? = null,
     onSelectProject: (ProjectItem) -> Unit,
@@ -77,7 +87,7 @@ fun ProjectSidebar(
     modifier: Modifier = Modifier
 ) {
     var projectsDropdownExpanded by mutableStateOf(false)
-    var selectedTab by remember { mutableStateOf(SidebarTab.EXPLORER) }
+    val searchState = key(activeProject?.path) { rememberSaveableStateHolder() }
     var showCreateFileDialog by remember { mutableStateOf<String?>(null) } // parentPath
     var isNewFolderMode by remember { mutableStateOf(false) }
     var newItemName by remember { mutableStateOf("") }
@@ -231,73 +241,44 @@ fun ProjectSidebar(
             }
         }
 
-        // --- 2. Sidebar Navigation Tabs (Explorer vs Source Control) ---
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = if (selectedTab == SidebarTab.EXPLORER) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .weight(1f)
-                    .a11yMinTouchTarget(talkBackOn)
-                    .selectable(selected = selectedTab == SidebarTab.EXPLORER, role = Role.Tab) { selectedTab = SidebarTab.EXPLORER }
-            ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 5.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+            val tabs = listOf(
+                Triple(SidebarTab.EXPLORER, L.ide.projectSidebar.explorer, Icons.Outlined.Folder),
+                Triple(SidebarTab.SEARCH, L.ide.projectSearch.tab, Icons.Outlined.Search),
+                Triple(SidebarTab.SOURCE_CONTROL, L.ide.projectSidebar.git, Icons.Outlined.AltRoute)
+            )
+            for ((tab, title, icon) in tabs) {
+                val selected = selectedTab == tab
+                val colors = MaterialTheme.colorScheme
+                val foreground = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+                    modifier = Modifier.weight(1f).a11yMinTouchTarget(talkBackOn)
+                        .selectable(selected, role = Role.Tab) { onSelectTab(tab) }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = if (selectedTab == SidebarTab.EXPLORER) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = L.ide.projectSidebar.explorer,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (selectedTab == SidebarTab.EXPLORER) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selectedTab == SidebarTab.EXPLORER) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = if (selectedTab == SidebarTab.SOURCE_CONTROL) ClaudeTerracotta.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .weight(1f)
-                    .a11yMinTouchTarget(talkBackOn)
-                    .selectable(selected = selectedTab == SidebarTab.SOURCE_CONTROL, role = Role.Tab) { selectedTab = SidebarTab.SOURCE_CONTROL }
-            ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 5.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AltRoute,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = if (selectedTab == SidebarTab.SOURCE_CONTROL) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = L.ide.projectSidebar.git,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (selectedTab == SidebarTab.SOURCE_CONTROL) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selectedTab == SidebarTab.SOURCE_CONTROL) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        Modifier.padding(horizontal = 3.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(icon, null, Modifier.size(13.dp), tint = foreground)
+                        Text(title, fontSize = 11.5.sp, color = foreground, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    }
                 }
             }
         }
 
-        if (selectedTab == SidebarTab.SOURCE_CONTROL) {
+        if (selectedTab == SidebarTab.SEARCH) {
+            searchState.SaveableStateProvider("search") {
+                ProjectSearchPanel(activeProject?.path, searchEnabled, openingPath, onOpenSearchHit, Modifier.weight(1f))
+            }
+        } else if (selectedTab == SidebarTab.SOURCE_CONTROL) {
             GitSourceControlView(
                 activeProject = activeProject,
                 onOpenFileDiff = onOpenFileDiff,
@@ -732,7 +713,6 @@ fun FileTreeNodeItem(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var menuExpanded by remember { mutableStateOf(false) }
     val isActive = activeFilePath == node.path
 
     Column {
@@ -798,146 +778,48 @@ fun FileTreeNodeItem(
                 modifier = Modifier.weight(1f)
             )
 
-            // Context Menu Button
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = L.common.options,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
+            ToolMore(
+                label = L.common.options,
+                compactSize = 24.dp,
+                iconSize = 16.dp,
+                modifier = Modifier.a11yMinTouchTarget(talkBackOn)
+            ) { dismiss ->
+                if (node.isDir) {
+                    ChatMenuRow(L.ide.projectSidebar.newFile, Icons.Outlined.NoteAdd) {
+                        dismiss()
+                        onCreateChildFile(node.path, false)
+                    }
+                    ChatMenuRow(L.ide.projectSidebar.newFolder, Icons.Outlined.CreateNewFolder) {
+                        dismiss()
+                        onCreateChildFile(node.path, true)
+                    }
+                    ChatMenuRow(L.common.terminal, Icons.Outlined.Terminal) {
+                        dismiss()
+                        onOpenTerminal(node.path)
+                    }
+                    ChatMenuDivider()
                 }
-
-                AppDropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    shape = RoundedCornerShape(12.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                    modifier = Modifier.widthIn(min = 175.dp)
-                ) {
-                    if (node.isDir) {
-                        DropdownMenuItem(
-                            text = { Text(L.ide.projectSidebar.newFile, fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.NoteAdd,
-                                    contentDescription = null,
-                                    tint = ClaudeTerracotta,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onCreateChildFile(node.path, false)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(L.ide.projectSidebar.newFolder, fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.CreateNewFolder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onCreateChildFile(node.path, true)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(L.common.terminal, fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Terminal,
-                                    contentDescription = null,
-                                    tint = ai.antigem.theme.AppColors.success,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenTerminal(node.path)
-                            }
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ChatMenuRow(L.common.rename, Icons.Outlined.DriveFileRenameOutline) {
+                    dismiss()
+                    onRenameRequested(node)
+                }
+                if (!node.isDir) {
+                    ChatMenuRow(L.common.share, Icons.Outlined.Share) {
+                        dismiss()
+                        AppToastHelper.showToast(L.ide.projectSidebar.preparingFileShare, ChatToastType.INFO)
+                        coroutineScope.launch(Dispatchers.IO) {
+                            FileShareHelper.shareFile(context, node.path, node.name)
+                        }
                     }
-                    DropdownMenuItem(
-                        text = { Text(L.common.rename, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.DriveFileRenameOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onRenameRequested(node)
-                        }
-                    )
-                    if (!node.isDir) {
-                        DropdownMenuItem(
-                            text = { Text(L.common.share, fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = null,
-                                    tint = ClaudeTerracotta,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                AppToastHelper.showToast(L.ide.projectSidebar.preparingFileShare, ChatToastType.INFO)
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    FileShareHelper.shareFile(
-                                        context = context,
-                                        filePath = node.path,
-                                        fileName = node.name
-                                    )
-                                }
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(L.common.details, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onDetailsRequested(node)
-                        }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    DropdownMenuItem(
-                        text = { Text(L.common.delete, color = MaterialTheme.colorScheme.error, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onDeleteRequested(node)
-                        }
-                    )
+                }
+                ChatMenuRow(L.common.details, Icons.Outlined.Info) {
+                    dismiss()
+                    onDetailsRequested(node)
+                }
+                ChatMenuDivider()
+                ChatMenuRow(L.common.delete, Icons.Outlined.DeleteOutline, danger = true) {
+                    dismiss()
+                    onDeleteRequested(node)
                 }
             }
         }

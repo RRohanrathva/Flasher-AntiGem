@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ai.antigem.data.remote.dto.AvailableCascadePluginDto
-import ai.antigem.data.remote.McpDeviceId
 import ai.antigem.domain.model.McpServerSpec
 import ai.antigem.ui.chat.ChatViewModel
 import ai.antigem.ui.settings.agents.AgentCard
@@ -124,11 +123,7 @@ internal fun CascadeMcpCatalog(vm: ChatViewModel) {
     }
     if (!LocalSettingsPresented.current) return
     if (choosePlugin) WebViewExtensionMcpPicker(onDismiss = { choosePlugin = false }) { plugin ->
-        val manager = ai.antigem.ui.browser.BrowserExtensionManager.instance
-        val name = manager.mcpServerName(plugin.id)
-        draft = servers.firstOrNull { it.name == name }?.spec ?: McpServerSpec(
-            serverName = name, serverUrl = manager.mcpUrl(plugin.id), headers = mapOf(McpDeviceId.HEADER to deviceId)
-        )
+        draft = antigravityPluginMcpSpec(plugin.id, servers, deviceId)
         choosePlugin = false
         editing = true
     }

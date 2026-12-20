@@ -3871,11 +3871,6 @@ fun ChatScreen(
 
 
     // Fully Working Local Terminal (Termux Shell with close button above)
-    // the terminal drawer's gear: close the terminal, show Settings → Terminal
-    val openTerminalSettingsFromTerminal: () -> Unit = {
-        showLocalTerminalDialog = false
-        navigation.settings(SettingsLaunch(SettingsSection.TERMINAL))
-    }
     if (windowVisible && showLocalTerminalDialog) {
         if (isInFloatingWindow) {
             Surface(
@@ -3884,16 +3879,10 @@ fun ChatScreen(
                     .zIndex(100f),
                 color = MaterialTheme.colorScheme.background
             ) {
-                LocalTerminalContent(
-                    onClose = { showLocalTerminalDialog = false },
-                    onOpenSettings = openTerminalSettingsFromTerminal
-                )
+                LocalTerminalContent(onClose = { showLocalTerminalDialog = false })
             }
         } else {
-            LocalTerminalDialog(
-                onDismiss = { showLocalTerminalDialog = false },
-                onOpenSettings = openTerminalSettingsFromTerminal
-            )
+            LocalTerminalDialog(onDismiss = { showLocalTerminalDialog = false })
         }
     }
 

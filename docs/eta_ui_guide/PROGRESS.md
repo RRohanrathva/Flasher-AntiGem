@@ -22,12 +22,21 @@
 | [8.alpha · One choice at a time](08-settings/alpha.md) | α1–α8 in source | Pending manual review, uncompiled |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
+| [IDE Find in Files](#2026-12-20--ide-find-in-files) | Project search, replacement preview and anchored menus implemented in source | Pending compilation and phone review |
 
 [Alpha onboarding](#2026-12-16--alpha-onboarding) and the [first-launch warning](#2026-12-17--alpha-onboarding--first-launch-warning) are separate changes. Source changes only, awaiting authorized verification.
 
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · 8.6–8.7 follow-up · Installer scrolling and terminal drawer
+
+[Issue #350](https://github.com/antigem/antigem/issues/350) shows the v2.0.9 installer clipping the Base Minimum option and hiding the bottom actions. The old dialog scrolls only its log. Since the 8.6 rewrite, the Settings entry uses the shared installer with a vertically scrollable body that includes the source choices and bottom actions. Reviewed the released and current source. Phone review is pending.
+
+The shared terminal drawer now shows Keyboard, New session and Close all in the main app, floating window and standalone terminal. Terminal preferences are available from Settings → Terminal. The drawer keeps its Termux layout. Compared the installer’s scroll structure with the bounded dialog content in [Mangi-11’s Eta ItemDescriptionDialog.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/ItemDescriptionDialog.kt#L38-L68) (GPLv3).
+
+Phone review should compare the drawer across terminal entry points and scroll the installer to Install and Cancel with large text or a short window.
 
 ### 2026-12-20 · Phase 4 follow-up · Chat text direction
 
@@ -1479,6 +1488,22 @@ Compared the grouped Settings controls and the composer queue strip in the local
 Variables apply to saved personal context in ordinary agent chats. First-message delivery compares templates and saved definitions. A send bounds the number of substitutions, script runs, script output and wait time. Cancel restores the composer draft or keeps a queued message available for retry.
 
 Source changes only. Android compilation, device review and the slow-script send path remain unverified.
+
+### 2026-12-20 · 8.9 follow-up · Antigravity’s Custom Plugin MCP preset
+
+Compared the grouped Settings controls in the local [Mangi-11/Eta SettingsScreen.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt#L418-L445) (GPLv3). AntiGem reuses its existing preset grid and the Custom Plugin MCP icon, title and hint used by the other four agents. Antigravity offers the same picker and server editor from Quick presets and Cascade MCP Catalog. Both use the saved configuration if the selected plugin already has a server.
+
+Source changes only. Phone review should open the picker from both locations, visit App plugins and return, and select a new and an already configured plugin to check the editor and Save.
+
+### 2026-12-20 · IDE Find in Files
+
+The project drawer adds Search beside Explorer and Git for [issue #353](https://github.com/antigem/antigem/issues/353). Search groups saved-file matches and selects the matching text when a result opens in the editor. The replacement dialog shows changed lines per file and asks which files to apply. The bridge limits search results, respects ignore rules, and checks the file again before committing each replacement.
+
+The IDE adapts the Sidebar and More symbols and anchored popup from the local checkout of Mangi-11’s [Eta AgentAppShell.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/app/AgentAppShell.kt#L365-L493) (GPLv3). The editor and file-row overflow reuse the Notes menu host with its solid surface. The drawer keeps its width and the editor keeps its layout. The IDE toolbar chat shortcut was removed from the main and floating windows.
+
+Find in Files now offers Stop and retains completed results when the drawer closes and reopens. Search cancels through the HTTP request, groups matches off the main thread and renders them in a lazy list. The Android bridge uses two ripgrep threads. The bridge scan has a 15-second deadline and a 500-match limit. The app caps the search and preview calls at 22 seconds including connection time.
+
+Source changes only. Android and bridge compilation and phone review are pending. Check the Search and file menus in a short window, open a result in an existing source or preview tab, and review replacements with a dirty tab and a file changed after preview.
 
 ### Entry template
 

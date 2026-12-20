@@ -1,6 +1,9 @@
 package ai.antigem.ui.ide
 
 import ai.antigem.ui.components.AppDropdownMenu
+import ai.antigem.ui.components.ChatMenuRow
+import ai.antigem.ui.components.ToolMenuLayer
+import ai.antigem.ui.components.ToolMore
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -14,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.core.view.doOnLayout
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,8 +32,16 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Search
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,6 +60,8 @@ import ai.antigem.data.daemon.GitApiClient
 import ai.antigem.data.daemon.IdeApiClient
 import ai.antigem.data.daemon.OpenTab
 import ai.antigem.data.daemon.ProjectItem
+import ai.antigem.data.daemon.ProjectSearchHit
+import ai.antigem.data.remote.HostFileUri
 import ai.antigem.data.daemon.IdeDaemonManager
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.ui.components.LocalTerminalContent
@@ -98,7 +112,6 @@ import ai.antigem.ui.components.rememberTalkBackOn
 fun IdeScreen(
     viewModel: ChatViewModel? = null,
     isVisible: Boolean = true,
-    onNavigateToChat: () -> Unit,
     onExecuteRunCommand: (command: String) -> Unit = {},
     onNavigateToTerminal: () -> Unit = {},
     onNavigateToBrowser: () -> Unit = {},
@@ -115,6 +128,8 @@ fun IdeScreen(
 
     val fileTree = remember { IdeFileTreeState() }
     var openingPath by remember { mutableStateOf<String?>(null) }
+    var sidebarTab by rememberSaveable { mutableStateOf(SidebarTab.EXPLORER) }
+    var searchJump by remember { mutableStateOf<ProjectSearchHit?>(null) }
     val openJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     var isWordWrap by remember { mutableStateOf(false) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
@@ -329,6 +344,13 @@ fun IdeScreen(
     val isHtmlFile = activeTab != null && !activeTab.isDiff && activeExt in HTML_PREVIEW_EXTS
     var showHtmlPreview by remember(activeTabPath) { mutableStateOf(false) }
     val isHtmlPreview = isHtmlFile && showHtmlPreview
+    LaunchedEffect(searchJump, activeTabPath) {
+        if (searchJump != null && searchJump?.path == activeTabPath) {
+            if (isSvgFile) showSvgSource = true
+            showMarkdownPreview = false
+            showHtmlPreview = false
+        }
+    }
     var binaryWarningDialog by remember { mutableStateOf<BinaryWarningTab?>(null) }
     var tooLargeDialog by remember { mutableStateOf<TooLargeFile?>(null) }
 
@@ -343,8 +365,8 @@ fun IdeScreen(
     androidx.activity.compose.BackHandler(enabled = isVisible && (sidebarOpen || drawerState.isOpen)) {
         coroutineScope.launch { drawerState.close() }
     }
-    LaunchedEffect(isVisible, sidebarOpen) {
-        if (isVisible && sidebarOpen) {
+    LaunchedEffect(isVisible, sidebarOpen, sidebarTab) {
+        if (isVisible && sidebarOpen && sidebarTab != SidebarTab.SEARCH) {
             while (true) {
                 fileTree.refreshVisible()
                 delay(3000)
@@ -356,8 +378,9 @@ fun IdeScreen(
     HideFromTalkBackWhile(currentEditorView, !isVisible || sidebarOpen || (runnerSession != null && isRunnerMaximized))
 
     /** Opens a file through the same size and type checks as everywhere else; a new tap cancels the last open. */
-    fun openInIde(path: String, name: String, size: Long, force: Boolean = false) {
+    fun openInIde(path: String, name: String, size: Long, force: Boolean = false, hit: ProjectSearchHit? = null) {
         openJob[0]?.cancel()
+        searchJump = null
         openingPath = null
         openJob[0] = coroutineScope.launch {
             // most files open in a few ms: the row's spinner only shows for a slow one
@@ -366,12 +389,24 @@ fun IdeScreen(
                 openingPath = path
             }
             try {
-                when (val r = IdeFileLauncher.open(path, name, size, force)) {
-                    is IdeFileLauncher.Outcome.Opened -> drawerState.close()
-                    is IdeFileLauncher.Outcome.NeedsConfirm -> binaryWarningDialog = BinaryWarningTab(path, name, size, r.mimeType)
+                val outcome = IdeFileLauncher.open(
+                    path, name, size, force,
+                    textual = if (hit != null) true else null,
+                    refreshOpenTab = hit != null
+                )
+                when (outcome) {
+                    is IdeFileLauncher.Outcome.Opened -> {
+                        if (hit != null) {
+                            showFindBar = false
+                            if (path == activeTabPath) currentEditorView?.stopSearch()
+                        }
+                        drawerState.close()
+                        if (hit != null) searchJump = hit.copy(path = path)
+                    }
+                    is IdeFileLauncher.Outcome.NeedsConfirm -> binaryWarningDialog = BinaryWarningTab(path, name, size, outcome.mimeType)
                     is IdeFileLauncher.Outcome.Failed ->
-                        if (r.tooLarge) tooLargeDialog = TooLargeFile(path, name, r.message)
-                        else Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                        if (outcome.tooLarge) tooLargeDialog = TooLargeFile(path, name, outcome.message)
+                        else Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
                 }
             } finally {
                 spinner.cancel()
@@ -381,7 +416,9 @@ fun IdeScreen(
         }
     }
 
+    ToolMenuLayer(modifier, visible = isVisible, allowCapture = false) { layerModifier ->
     ModalNavigationDrawer(
+        modifier = layerModifier,
         drawerState = drawerState,
         // no swipe-to-open over the run panel or the HTML preview (the page gets its own swipes); the menu button still opens it
         gesturesEnabled = isVisible && (drawerState.isOpen || (runnerSession == null && !isHtmlPreview)),
@@ -396,6 +433,14 @@ fun IdeScreen(
                     activeProject = activeProject,
                     fileTree = fileTree,
                     activeFilePath = activeTabPath,
+                    selectedTab = sidebarTab,
+                    onSelectTab = { sidebarTab = it },
+                    searchEnabled = isVisible && sidebarOpen,
+                    onOpenSearchHit = { hit ->
+                        val fileKey = HostFileUri.folderKey(hit.path)
+                        val existing = IdeDaemonManager.openTabs.value.firstOrNull { HostFileUri.folderKey(it.path) == fileKey }
+                        openInIde(existing?.path ?: hit.path, hit.file.substringAfterLast('/'), -1, hit = hit)
+                    },
                     openingPath = openingPath,
                     onSelectProject = { proj ->
                         IdeDaemonManager.setActiveProject(proj)
@@ -487,8 +532,9 @@ fun IdeScreen(
                             }
                         }) {
                             Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = L.ide.screen.toggleSidebar
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                                contentDescription = L.ide.screen.toggleSidebar,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     },
@@ -507,7 +553,6 @@ fun IdeScreen(
                         val isTextEditable = isTextFile && !activeTab.isReadOnly
                         // a Markdown / HTML preview keeps the editor's buttons in place (greyed out), so the eye button doesn't move
                         val showEditorButtons = isTextFile || isMarkdownPreview || isHtmlPreview
-                        var showMoreOptionsMenu by remember { mutableStateOf(false) }
 
                         // Markdown Source / Rendered Preview Toggle
                         if (isMarkdownFile) {
@@ -545,104 +590,41 @@ fun IdeScreen(
                             }
                         }
 
-                        // Three-Dot More Options Menu (Word Wrap, Find in file, SVG toggle)
                         if (showEditorButtons) {
-                            Box {
-                                IconButton(
-                                    onClick = { showMoreOptionsMenu = true },
-                                    enabled = isTextFile,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = L.ide.screen.moreEditorOptions,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                            ToolMore(
+                                label = L.ide.screen.moreEditorOptions,
+                                compactSize = 36.dp,
+                                iconSize = 20.dp,
+                                enabled = isTextFile
+                            ) { dismiss ->
+                                ChatMenuRow(L.ide.screen.wordWrap, Icons.AutoMirrored.Filled.WrapText, active = isWordWrap) {
+                                    isWordWrap = !isWordWrap
+                                    dismiss()
                                 }
-
-                                AppDropdownMenu(
-                                    expanded = showMoreOptionsMenu,
-                                    onDismissRequest = { showMoreOptionsMenu = false }
-                                ) {
-                                    // Word Wrap with Checkbox
-                                    DropdownMenuItem(
-                                        text = { Text(L.ide.screen.wordWrap, fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.WrapText,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        trailingIcon = {
-                                            Checkbox(
-                                                checked = isWordWrap,
-                                                onCheckedChange = { isWordWrap = it },
-                                                // TalkBack: one item (the menu row says the state), not a second stop
-                                                modifier = Modifier.size(20.dp).mergedIntoRow()
-                                            )
-                                        },
-                                        onClick = {
-                                            isWordWrap = !isWordWrap
-                                        },
-                                        modifier = Modifier.semantics { role = Role.Checkbox; toggleableState = ToggleableState(isWordWrap) }
-                                    )
-
-                                    // Find / Search in File
-                                    DropdownMenuItem(
-                                        text = { Text(L.ide.screen.findInFile, fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Search,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            showMoreOptionsMenu = false
-                                            showFindBar = true
-                                        }
-                                    )
-
-                                    // Go to Line (only while the code editor is showing)
-                                    if (currentEditorView != null && !showMarkdownPreview) {
-                                        DropdownMenuItem(
-                                            text = { Text(L.ide.screen.goToLine, fontSize = 13.sp) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.FormatListNumbered,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreOptionsMenu = false
-                                                showGoToLine = true
-                                            }
-                                        )
+                                ChatMenuRow(L.ide.screen.findInFile, Icons.Outlined.Search) {
+                                    dismiss()
+                                    showFindBar = true
+                                }
+                                if (activeProject != null) {
+                                    ChatMenuRow(L.ide.projectSearch.field, Icons.Outlined.Search) {
+                                        dismiss()
+                                        sidebarTab = SidebarTab.SEARCH
+                                        coroutineScope.launch { drawerState.open() }
                                     }
-
-                                    // SVG Source / Graphic Preview Toggle
-                                    if (isSvgFile) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = if (showSvgSource) L.ide.screen.previewSvgGraphic else L.ide.screen.editSvgXmlSource,
-                                                    fontSize = 13.sp
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (showSvgSource) Icons.Default.Image else Icons.Default.Code,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreOptionsMenu = false
-                                                showSvgSource = !showSvgSource
-                                            }
-                                        )
+                                }
+                                if (currentEditorView != null && !isMarkdownPreview) {
+                                    ChatMenuRow(L.ide.screen.goToLine, Icons.Outlined.FormatListNumbered) {
+                                        dismiss()
+                                        showGoToLine = true
+                                    }
+                                }
+                                if (isSvgFile) {
+                                    ChatMenuRow(
+                                        if (showSvgSource) L.ide.screen.previewSvgGraphic else L.ide.screen.editSvgXmlSource,
+                                        if (showSvgSource) Icons.Outlined.Image else Icons.Outlined.Code
+                                    ) {
+                                        dismiss()
+                                        showSvgSource = !showSvgSource
                                     }
                                 }
                             }
@@ -1028,19 +1010,6 @@ fun IdeScreen(
                                     }
                                 )
                             }
-                        }
-
-                        // AI Chat Drawer Toggle Button
-                        IconButton(
-                            onClick = onNavigateToChat,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = L.ide.screen.aiChat,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -1590,6 +1559,19 @@ fun IdeScreen(
                                     if (showFindBar && findQuery.isNotEmpty()) {
                                         view.search(findQuery, isCaseSensitive)
                                     }
+                                    searchJump?.takeIf { it.path == activeTab.path }?.let { hit ->
+                                        view.doOnLayout {
+                                            // A refreshed buffer may have queued its scroll restoration.
+                                            view.post {
+                                                if (view.isAttachedToWindow && view.editor.isFocusable &&
+                                                    searchJump === hit && IdeDaemonManager.activeTabPath.value == hit.path
+                                                ) {
+                                                    view.goToMatch(hit.line, hit.column, hit.endColumn, hit.visibleMatch)
+                                                    searchJump = null
+                                                }
+                                            }
+                                        }
+                                    }
                                 },
                                 onRelease = { view ->
                                     if (currentEditorView == view) {
@@ -2074,6 +2056,7 @@ fun IdeScreen(
         }
     }
 }
+    }
 }
 
 @Composable

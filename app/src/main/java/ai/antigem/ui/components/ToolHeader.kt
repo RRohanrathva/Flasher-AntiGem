@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
@@ -58,6 +59,28 @@ internal fun ToolScaffold(
     floatingActionButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
+    ToolMenuLayer(modifier, visible, allowCapture) { contentModifier ->
+        Scaffold(
+            modifier = contentModifier,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = snackbarHost,
+            topBar = topBar,
+            bottomBar = bottomBar,
+            floatingActionButton = floatingActionButton,
+            content = content
+        )
+    }
+}
+
+/** Hosts the same anchored menus for tools which supply their own scaffold and insets. */
+@Composable
+internal fun ToolMenuLayer(
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    allowCapture: Boolean = true,
+    content: @Composable (Modifier) -> Unit
+) {
     val menus = remember { ChatOverlays() }
     val surface = MaterialTheme.colorScheme.surface
     val scene = if (allowCapture && visible && menus.menu != null &&
@@ -66,16 +89,7 @@ internal fun ToolScaffold(
     LaunchedEffect(visible) { if (!visible) menus.menu?.dismiss?.invoke() }
     CompositionLocalProvider(LocalChatOverlays provides menus) {
         Box(modifier.fillMaxSize().onSizeChanged { menus.windowSize = it }.onPreviewKeyEvent(menus::onKey)) {
-            Scaffold(
-                modifier = Modifier.fillMaxSize().capturePage(scene).hiddenWhileOffscreen(menus.menu == null),
-                containerColor = surface,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = snackbarHost,
-                topBar = topBar,
-                bottomBar = bottomBar,
-                floatingActionButton = floatingActionButton,
-                content = content
-            )
+            content(Modifier.fillMaxSize().capturePage(scene).hiddenWhileOffscreen(menus.menu == null))
             if (visible) ChatMenuHost(menus, scene)
         }
     }
@@ -84,13 +98,27 @@ internal fun ToolScaffold(
 @Composable
 internal fun ToolMore(
     label: String = L.common.more,
+    compactSize: Dp? = null,
+    iconSize: Dp = ChatActionIcon,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     content: @Composable (dismiss: () -> Unit) -> Unit
 ) {
     val anchor = rememberChatAnchor()
     var open by remember(anchor) { mutableStateOf(false) }
-    ChatSymbolButton(MiuixIcons.Symbol.More, label, { open = true }, LocalToolBand.current, anchor = anchor)
-    ChatDropdownMenu(anchor, open, { open = false }, fitContent = true, visual = {
-        Icon(rememberSymbolPainter(MiuixIcons.Symbol.More), null, Modifier.size(ChatActionIcon))
+    if (compactSize == null) {
+        ChatSymbolButton(MiuixIcons.Symbol.More, label, { open = true }, LocalToolBand.current, anchor = anchor)
+    } else {
+        IconButton(
+            onClick = { open = true },
+            enabled = enabled,
+            modifier = modifier.size(compactSize).chatAnchor(anchor, compactSize / 2)
+        ) {
+            Icon(rememberSymbolPainter(MiuixIcons.Symbol.More), label, Modifier.size(iconSize).chatAnchorContent(anchor))
+        }
+    }
+    ChatDropdownMenu(anchor, open && enabled, { open = false }, fitContent = true, visual = {
+        Icon(rememberSymbolPainter(MiuixIcons.Symbol.More), null, Modifier.size(iconSize))
     }) {
         content { open = false }
     }

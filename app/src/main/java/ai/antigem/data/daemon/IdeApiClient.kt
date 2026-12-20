@@ -607,6 +607,33 @@ object IdeApiClient {
         }
     }
 
+    internal suspend fun <T> projectSearchRequest(
+        bridgeUrl: String,
+        route: String,
+        payload: JSONObject,
+        timeoutSeconds: Long? = null,
+        decode: (JSONObject) -> T
+    ): Result<T> {
+        if (baseUrl != bridgeUrl) return Result.failure(IllegalStateException(L.ide.projectSearch.bridgeChanged))
+        return try {
+            val request = Request.Builder().url(bridgeUrl.trimEnd('/') + route)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+            val call = client.newCall(request)
+            if (timeoutSeconds != null) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+            call.executeCancellable { response ->
+                when {
+                    response.code == 404 -> Result.failure(IllegalStateException(L.ide.projectSearch.bridgeUpdate))
+                    !response.isSuccessful -> Result.failure(IllegalStateException(errorText(response)))
+                    else -> Result.success(decode(JSONObject(response.body?.string().orEmpty())))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun searchCode(query: String, dir: String? = null): List<SearchMatch> = withContext(Dispatchers.IO) {
         try {
             val encodedQ = java.net.URLEncoder.encode(query, "UTF-8")

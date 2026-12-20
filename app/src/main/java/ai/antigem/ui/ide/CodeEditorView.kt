@@ -8,6 +8,7 @@ import android.util.AttributeSet
 import android.util.Log
 import android.widget.FrameLayout
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.TextSizeChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
@@ -202,16 +203,31 @@ class CodeEditorView @JvmOverloads constructor(
     fun lineCount(): Int = editor.lineCount.coerceAtLeast(1)
 
     /**
-     * Puts the cursor at the start of [line] (1-based; clamped to the file) and scrolls it into view. Only moves the
-     * cursor: the text isn't copied or set again.
+     * Scrolls to [line] (1-based) and places the cursor at the zero-based UTF-16 [column].
+     * Both coordinates are clamped to the current buffer.
      */
-    fun goToLine(line: Int) {
+    fun goToLine(line: Int, column: Int = 0) {
         try {
             val target = (line - 1).coerceIn(0, lineCount() - 1)
-            editor.setSelection(target, 0)
+            editor.setSelection(target, column.coerceIn(0, editor.text.getColumnCount(target)))
             editor.ensureSelectionVisible()
         } catch (e: Exception) {
             Log.e(TAG, "goToLine error", e)
+        }
+    }
+
+    /** Selects the search range if its visible text still agrees with the open buffer. */
+    fun goToMatch(line: Int, column: Int, endColumn: Int, visibleMatch: String) {
+        val target = line - 1
+        val content = editor.text
+        val row = if (target in 0 until content.lineCount) content.getLine(target) else null
+        if (row != null && column >= 0 && endColumn > column && endColumn <= row.length &&
+            visibleMatch.isNotEmpty() && visibleMatch.length <= endColumn - column &&
+            visibleMatch.indices.all { row[column + it] == visibleMatch[it] }
+        ) {
+            editor.setSelectionRegion(target, column, target, endColumn, SelectionChangeEvent.CAUSE_SEARCH)
+        } else {
+            goToLine(line, column)
         }
     }
 

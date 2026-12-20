@@ -7,6 +7,7 @@ import ai.antigem.domain.model.AgentKind
 import ai.antigem.i18n.L
 import ai.antigem.domain.model.McpServerState
 import ai.antigem.domain.model.McpServerSpec
+import ai.antigem.ui.browser.BrowserExtensionManager
 import ai.antigem.ui.settings.agents.AgentCard
 import ai.antigem.ui.settings.agents.AgentColumn
 import ai.antigem.ui.settings.components.*
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
@@ -32,7 +34,7 @@ private data class McpPreset(
     val subtitle: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val spec: McpServerSpec?,
-    /** Opens its own flow instead of the server editor (REA's tool group picker). */
+    /** Opens a picker before editing or saving a server. */
     val onClick: (() -> Unit)? = null,
     val added: Boolean = false
 )
@@ -55,6 +57,7 @@ internal fun AntigravityMcp(
     onOpenReaGroups: () -> Unit = {}
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    var choosePlugin by rememberSaveable { mutableStateOf(false) }
     val wantedServer = ai.antigem.ui.settings.search.LocalSettingsSearchNav.current?.target?.id
     ai.antigem.ui.settings.search.missingSearchItem(!isLoading && wantedServer?.startsWith("mcp:") == true &&
         mcpServers.none { "mcp:${it.name}" == wantedServer })
@@ -85,6 +88,9 @@ internal fun AntigravityMcp(
             val netcapOn by ai.antigem.data.netcap.NetcapFeature.active.collectAsState()
             ai.antigem.ui.settings.search.searchDependency(!netcapOn, "settings.dialog.quickPresetsTemplates", L.settings.dialog.quickPresetsTemplates) { it == "netcap.preset.title" }
             val presets = listOfNotNull(
+                McpPreset(Modifier.searchableSetting(SettingsSection.MCP, L.common.customPluginMcp,
+                    hint = L.common.pickAnInstalledPlugin), L.common.customPluginMcp, L.common.pickAnInstalledPlugin,
+                    Icons.Outlined.Extension, null, onClick = { choosePlugin = true }),
                 McpPreset(Modifier.searchableSetting(SettingsSection.MCP, L.common.pluginDeveloper),
                     L.common.pluginDeveloper, L.settings.dialog.buildTestAntigemPlugins, Icons.Outlined.DeveloperMode,
                     localSpec(bridge.DEVELOPER_MCP_NAME, "/extension_developer")),
@@ -215,6 +221,12 @@ internal fun AntigravityMcp(
         )
     }
 
+    if (choosePlugin) WebViewExtensionMcpPicker(onDismiss = { choosePlugin = false }) { plugin ->
+        serverToEdit = antigravityPluginMcpSpec(plugin.id, mcpServers, deviceId)
+        choosePlugin = false
+        showDialog = true
+    }
+
     // Add / Edit Dialog
     if (showDialog) {
         AddEditMcpServerDialog(
@@ -230,6 +242,20 @@ internal fun AntigravityMcp(
             }
         )
     }
+}
+
+internal fun antigravityPluginMcpSpec(
+    pluginId: String,
+    servers: List<McpServerState>,
+    deviceId: String
+): McpServerSpec {
+    val manager = BrowserExtensionManager.instance
+    val name = manager.mcpServerName(pluginId)
+    return servers.firstOrNull { it.name == name }?.spec ?: McpServerSpec(
+        serverName = name,
+        serverUrl = manager.mcpUrl(pluginId),
+        headers = mapOf(McpDeviceId.HEADER to deviceId)
+    )
 }
 
 @Composable

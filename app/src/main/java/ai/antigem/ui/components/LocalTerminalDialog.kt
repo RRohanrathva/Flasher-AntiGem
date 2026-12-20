@@ -100,11 +100,7 @@ internal fun showTerminalKeyboard(tv: TerminalView) {
 }
 
 @Composable
-fun LocalTerminalDialog(
-    onDismiss: () -> Unit,
-    /** The sessions drawer's gear; null = no gear (no settings screen where this terminal runs). */
-    onOpenSettings: (() -> Unit)? = null
-) {
+fun LocalTerminalDialog(onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -112,7 +108,7 @@ fun LocalTerminalDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        LocalTerminalContent(onClose = onDismiss, onOpenSettings = onOpenSettings)
+        LocalTerminalContent(onClose = onDismiss)
     }
 }
 
@@ -176,9 +172,7 @@ fun LocalTerminalContent(
     /** Whether this terminal is the screen shown now (hidden screens stay composed): a hidden one closes its sessions drawer. */
     isVisible: Boolean = true,
     /** Something drawn over this terminal (the IDE's sidebar): TalkBack can't reach the terminal meanwhile. */
-    coveredForA11y: Boolean = false,
-    /** The sessions drawer's gear: show Settings → Terminal; null = no gear. */
-    onOpenSettings: (() -> Unit)? = null
+    coveredForA11y: Boolean = false
 ) {
     val context = LocalContext.current
 
@@ -1216,8 +1210,7 @@ fun LocalTerminalContent(
                 onToggleKeyboard = toggleKeyboard,
                 onRenameSession = { sess, name -> LocalTerminalManager.renameSession(sess.id, name) },
                 onCloseSession = { sessionToClose = it },
-                onCloseAllSessions = { LocalTerminalManager.closeAll() },
-                onOpenSettings = onOpenSettings
+                onCloseAllSessions = { LocalTerminalManager.closeAll() }
             )
         }
 

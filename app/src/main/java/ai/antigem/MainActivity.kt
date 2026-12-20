@@ -586,9 +586,6 @@ class MainActivity : ComponentActivity() {
                                     IdeScreen(
                                         viewModel = chatViewModel,
                                         isVisible = visibleMode == AppViewMode.IDE,
-                                        onNavigateToChat = {
-                                            nav.open(AppViewMode.CHAT)
-                                        },
                                         onExecuteRunCommand = { cmd ->
                                             // Connect with terminal / chat execution
                                         },
@@ -614,8 +611,7 @@ class MainActivity : ComponentActivity() {
                                     if (currentViewMode == AppViewMode.TERMINAL || (hasEverOpenedTerminal && terminalSessions.isNotEmpty())) {
                                         ai.antigem.ui.components.LocalTerminalContent(
                                             onClose = { if (history.activeMode == AppViewMode.TERMINAL) nav.back(visitId) },
-                                            isVisible = visibleMode == AppViewMode.TERMINAL,
-                                            onOpenSettings = { nav.settings(SettingsSection.TERMINAL) }
+                                            isVisible = visibleMode == AppViewMode.TERMINAL
                                         )
                                     }
                                 }
