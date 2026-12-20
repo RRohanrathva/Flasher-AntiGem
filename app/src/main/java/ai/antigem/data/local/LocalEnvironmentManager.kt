@@ -603,7 +603,7 @@ object LocalEnvironmentManager {
      * this is only a file check per package.
      */
     fun ensureDefaultPackages(context: Context) {
-        if (TermuxPackages.pending(context).exists()) return
+        if (TermuxPackages.pending(context).exists() || TermuxSystemUpdate.state.value.running) return
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences("anti_gem_terminal_prefs", Context.MODE_PRIVATE)
         val prefixDir = getPrefixDir(appContext)
@@ -637,7 +637,11 @@ object LocalEnvironmentManager {
         }
     }
 
-    private var defaultPackagesJob: Job? = null
+    @Volatile private var defaultPackagesJob: Job? = null
+
+    internal suspend fun awaitDefaultPackages() {
+        defaultPackagesJob?.join()
+    }
 
     /**
      * The dispatcher (see [ensureTermuxApiDispatcher]): every call goes to the one handler of the chosen mode.
@@ -2672,6 +2676,7 @@ All files created here persist inside the application.
     }
 
     fun launchInstall(context: Context, authPreferences: AuthPreferences, source: BootstrapSource) {
+        if (TermuxSystemUpdate.state.value.running) return
         val previous = _installerState.value
         if (previous != LocalInstallerState.Idle && previous !is LocalInstallerState.Error) return
         val starting = LocalInstallerState.Downloading(0, 0, 0f, L.local.environmentManager.findingPackage,

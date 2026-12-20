@@ -52,7 +52,8 @@ internal object SettingsSearchData {
      * Everything searchable now: the rows the build found, every page and sub-page, and [dynamic] items. [available]
      * leaves out pages the user can't open now (an agent that is off).
      */
-    fun build(available: (SettingsSection) -> Boolean, dynamic: List<SettingsIndexEntry>, chroot: Boolean = false, pcActive: Boolean = false): SettingsSearchIndex {
+    fun build(available: (SettingsSection) -> Boolean, dynamic: List<SettingsIndexEntry>, chroot: Boolean = false,
+              pcActive: Boolean = false, localTermux: Boolean = false): SettingsSearchIndex {
         val out = ArrayList<SettingsIndexEntry>(GeneratedSettingsIndex.COUNT + 120 + dynamic.size)
         // pages
         for (s in SettingsSection.entries) {
@@ -100,6 +101,7 @@ internal object SettingsSearchData {
             if (BuildConfig.IS_ALPHA && (f[0] == "UPDATES/settings.updateSettings.getBetaUpdates2" ||
                     f[0] == "DEVELOPER/settings.developer.alwaysBeta")) continue
             val section = GeneratedSettingsIndex.section(i)
+            if (f[0] == "TERMINAL/settings.terminal.updateLinux" && !localTermux) continue
             if (!available(section) || (chroot && section.termuxOnly) ||
                 (pcActive && section == SettingsSection.SERVERS)) continue
             val page = f.getOrNull(1)?.takeIf { it.isNotEmpty() }

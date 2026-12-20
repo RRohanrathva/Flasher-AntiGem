@@ -713,6 +713,11 @@ object X11DesktopManager {
 
     private fun runTask(task: Task, block: suspend () -> Unit) {
         if (job?.isActive == true) return
+        if (task in setOf(Task.COMPANION, Task.DESKTOP, Task.BROWSER) && !_state.value.chroot &&
+            ai.antigem.data.local.TermuxSystemUpdate.state.value.running) {
+            report(L.settings.terminal.updateBusy, isError = true)
+            return
+        }
         job = scope.launch {
             _state.update { it.copy(task = task, runId = it.runId + 1, logTask = task, log = emptyList(), progress = null, message = null, isError = false) }
             try {

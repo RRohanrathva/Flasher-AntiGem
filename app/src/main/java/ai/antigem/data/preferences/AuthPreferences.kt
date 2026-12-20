@@ -110,6 +110,7 @@ class AuthPreferences(private val context: Context) {
         val IS_LOCAL_TOOLS_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("is_local_tools_enabled")
         val IS_LOCAL_TOOLS_INSTALLED = androidx.datastore.preferences.core.booleanPreferencesKey("is_local_tools_installed")
         val LOCAL_TOOLS_INSTALL_DATE = androidx.datastore.preferences.core.longPreferencesKey("local_tools_install_date")
+        private val TERMUX_REMINDER_BASE = androidx.datastore.preferences.core.longPreferencesKey("termux_reminder_base")
         val LOCAL_TOOLS_VERSION = stringPreferencesKey("local_tools_version")
         val AGY_BRIDGE_HTTP_URL = stringPreferencesKey("agy_bridge_http_url")
         val AGY_HUB_URL = stringPreferencesKey("agy_hub_url")
@@ -522,6 +523,14 @@ class AuthPreferences(private val context: Context) {
     val isLocalToolsEnabled: Flow<Boolean> = context.dataStore.data.map { it[IS_LOCAL_TOOLS_ENABLED] ?: false }
     val isLocalToolsInstalled: Flow<Boolean> = context.dataStore.data.map { it[IS_LOCAL_TOOLS_INSTALLED] ?: false }
     val localToolsInstallDate: Flow<Long?> = context.dataStore.data.map { it[LOCAL_TOOLS_INSTALL_DATE] }
+    // Older installations only recorded the installation date. Switching to Ubuntu must not reset this clock.
+    val termuxReminderBase: Flow<Long> = context.dataStore.data.map {
+        it[TERMUX_REMINDER_BASE] ?: it[LOCAL_TOOLS_INSTALL_DATE] ?: 0L
+    }
+
+    suspend fun resetTermuxReminder() {
+        context.dataStore.edit { it[TERMUX_REMINDER_BASE] = System.currentTimeMillis() }
+    }
     val localToolsVersion: Flow<String?> = context.dataStore.data.map { it[LOCAL_TOOLS_VERSION] }
     val agyBridgeHttpUrl: Flow<String> = context.dataStore.data.map { 
         val url = it[AGY_BRIDGE_HTTP_URL]?.let(::migrateBridgeUrl) ?: DEFAULT_BRIDGE_HTTP_URL
@@ -828,7 +837,13 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[IS_LOCAL_TOOLS_INSTALLED] = installed
             if (installed) {
-                prefs[LOCAL_TOOLS_INSTALL_DATE] = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                if (!version.startsWith("chroot:")) {
+                    prefs[TERMUX_REMINDER_BASE] = now
+                } else if (prefs[TERMUX_REMINDER_BASE] == null) {
+                    prefs[LOCAL_TOOLS_INSTALL_DATE]?.let { prefs[TERMUX_REMINDER_BASE] = it }
+                }
+                prefs[LOCAL_TOOLS_INSTALL_DATE] = now
                 prefs[LOCAL_TOOLS_VERSION] = version
             }
         }

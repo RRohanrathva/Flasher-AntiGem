@@ -101,7 +101,8 @@ internal fun rememberSettingsIndex(
                         SettingsSection.BACKUPS -> input.termux || input.chroot
                         else -> true
                     }
-                }, data, input.chroot, access.pcActive)
+                }, data, input.chroot, access.pcActive,
+                    localTermux = input.termux && !input.chroot && !access.remote && !access.pcActive)
             }
             cache = input to index
             result = IndexLoad(index)

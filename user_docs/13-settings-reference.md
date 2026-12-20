@@ -191,6 +191,9 @@ The settings row badge displays `<N> skills · <M> plugins`. Tapping it opens th
   - Actions:
     - **Download & Install Local Tools**: Starts download and setup when not installed.
     - **Delete All & Factory Reset**: Opens warning confirmation dialog to wipe rootfs.
+- **Update Linux system** opens a confirmation for the built-in Termux environment. Choose **Update** to run `pkg upgrade` in a live terminal. Ubuntu chroot, remote server and connected PC sessions do not offer this action.
+- Tap **Minimize** (−) or press Back during the upgrade to keep working in AntiGem. Drag the floating terminal icon out of the way or tap it to reopen the same session. The icon disappears when the upgrade succeeds. An exclamation mark means the update failed. Tap the icon to inspect the output and retry.
+- AntiGem asks about Termux updates every 30 days while the app is in the foreground. A successful update restarts the timer. To postpone a reminder, choose **Skip update**, type `iknowtherisk` exactly and confirm. The reminder returns in 30 days. A failed update does not reset the timer.
 - **Terminal Customization**: Font size, cursor style, buffer size, and terminal theme palettes.
 
 ---

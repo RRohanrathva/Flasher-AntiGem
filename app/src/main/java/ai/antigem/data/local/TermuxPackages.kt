@@ -57,6 +57,15 @@ internal object TermuxPackages {
         if (previous != null && !previous.isExited.value) previous.close()
     }
 
+    fun preparePackageManager(context: Context) {
+        TermuxRelocation.ensurePackageHooks(context)
+        val prefix = LocalEnvironmentManager.getPrefixDir(context)
+        if (!File(prefix, "bin/pkg").canExecute() ||
+            !File(prefix, "etc/apt/apt.conf.d/99antigem-relocate").isFile ||
+            !File(prefix, "libexec/antigem/relocate-debs").canExecute()
+        ) throw IOException(L.onboarding.packages.hooksMissing)
+    }
+
     suspend fun run(
         context: Context,
         plan: LocalInstallerState.Packages,
@@ -75,12 +84,7 @@ internal object TermuxPackages {
                 repair=${if (plan.retry) "yes" else "no"}
                 set -- ${plan.selected.joinToString(" ") { it.packages }}
             """.trimIndent() + "\n" + script
-            TermuxRelocation.ensurePackageHooks(context)
-            val prefix = LocalEnvironmentManager.getPrefixDir(context)
-            if (!File(prefix, "bin/pkg").canExecute() ||
-                !File(prefix, "etc/apt/apt.conf.d/99antigem-relocate").isFile ||
-                !File(prefix, "libexec/antigem/relocate-debs").canExecute()
-            ) throw IOException(L.onboarding.packages.hooksMissing)
+            preparePackageManager(context)
 
             val session = withContext(Dispatchers.Main) {
                 close()

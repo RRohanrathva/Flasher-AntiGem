@@ -23,7 +23,7 @@
 | [Liquid glass and preview](#2026-12-20--liquid-glass-and-preview) | Optional Android rendering and [percentage blur](#2026-12-20--percentage-blur) in source | Compilation and phone review pending |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
-| [Termux setup](#2026-12-20--termux-setup) | Official bootstrap, package choices, live terminal, [onboarding actions](#2026-12-20--onboarding-actions) and [skip and recovery](#2026-12-20--linux-setup-skip-and-recovery) in source | Compilation and phone review pending |
+| [Termux setup](#2026-12-20--termux-setup) | Official bootstrap, package choices, live terminal, [onboarding actions](#2026-12-20--onboarding-actions), [skip and recovery](#2026-12-20--linux-setup-skip-and-recovery), [Termux updates](#2026-12-20--termux-updates) and [minimized updates](#2026-12-20--minimized-updates) in source | Compilation and phone review pending |
 | [IDE Find in Files](#2026-12-20--ide-find-in-files) | Project search, replacement preview and anchored menus implemented in source | Pending compilation and phone review |
 
 [Alpha onboarding](#2026-12-16--alpha-onboarding) and the [first-launch warning](#2026-12-17--alpha-onboarding--first-launch-warning) are separate changes. Source changes only, awaiting authorized verification.
@@ -31,6 +31,20 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · Minimized updates
+
+The Termux update header shows the title and Minimize during an upgrade. The terminal provides the output directly, so the separate status row is omitted. REA and the first-install terminal retain their collapsible status. Phone review is pending.
+
+The update terminal opens from the reminder or Terminal settings. Minimize and Back return to the current screen. A static, draggable terminal icon reopens the running session across screen changes. Success clears the icon and shows a message. A failed update keeps an exclamation badge until opened.
+
+Compared the floating icon in [Mangi-11’s Eta AgentChatBody.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L943-L962) (GPLv3). AntiGem uses a stationary 48 dp touch target and stores its dragged position relative to the usable window. Compilation and phone review are pending. Check both entry points, rotation, the keyboard, return from another screen and completion while minimized.
+
+### 2026-12-20 · Termux updates
+
+Settings → Terminal has a searchable Update Linux system action for the installed local Termux runtime. A 30-day notice joins the startup queue. Both routes request consent and open the same live upgrade terminal. The reminder requires typing `iknowtherisk` to skip for 30 days. Outside taps leave both dialogs open. A successful upgrade or confirmed skip starts a new interval.
+
+Compared the update action and confirmation in [Mangi-11’s Eta SettingsScreen.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt#L392-L424) (GPLv3). AntiGem uses an in-card action and the existing setup terminal overlay. Compilation and device review are pending. Check the time boundary, cancellation, typed skip, runtime changes, search visibility, rotation, terminal reattachment and retry.
 
 ### 2026-12-20 · Installer progress
 

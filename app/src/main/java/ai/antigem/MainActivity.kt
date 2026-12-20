@@ -6,6 +6,11 @@ import androidx.activity.ComponentActivity
 import ai.antigem.ui.navigation.*
 import ai.antigem.ui.onboarding.AlphaPreviewScreen
 import ai.antigem.ui.settings.SettingsSection
+import ai.antigem.data.local.TermuxSystemUpdate
+import ai.antigem.ui.settings.terminal.LocalUpdateView
+import ai.antigem.ui.settings.terminal.UpdateView
+import ai.antigem.ui.settings.terminal.TermuxUpdatePrompt
+import ai.antigem.ui.settings.terminal.dueTermuxUpdatePeriod
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -1116,10 +1121,15 @@ class MainActivity : ComponentActivity() {
                                 // The start-up notices, one at a time, a moment apart, never over another dialog (and never during
                                 // the first setup, which is on screen instead): the app's update, beta updates turned off, the
                                 // settings file rebuilt, the community language's update, then the ones for people who used the
-                                // app before the setup existed: the security review and the Terminal icon. When none is open or
-                                // waiting the app is "quiet" (StartupGate): the agy update question and the menu tip wait for that.
+                                // app before the setup existed: the security review and the Terminal icon. Termux updates come last.
+                                // StartupGate holds the agy update question and menu tip until the queue is quiet.
                                 val noticeScope = rememberCoroutineScope()
                                 val prefsForNotices = chatViewModel.authPreferences
+                                val linuxPeriod = dueTermuxUpdatePeriod(prefsForNotices)
+                                var answeredPeriod by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+                                val linuxDue = linuxPeriod != null && linuxPeriod != answeredPeriod
+                                val linuxUpdate by TermuxSystemUpdate.state.collectAsState()
+                                var updateView by LocalUpdateView.current
                                 val securityReviewDone by prefsForNotices.hasCompletedSecurityReview.collectAsState(initial = true)
                                 val launcherQuestionDone by prefsForNotices.hasSeenTerminalLauncherOnboarding.collectAsState(initial = true)
                                 val gemmyIntroDone by prefsForNotices.hasSeenGemmyIntro.collectAsState(initial = true)
@@ -1134,7 +1144,8 @@ class MainActivity : ComponentActivity() {
                                 }
                                 // answered now (their saved flag follows a moment later)
                                 var answeredNotices by remember { mutableStateOf(emptySet<String>()) }
-                                val otherDialogOpen = showNetworkInspectorDialog || showSwitcherToolsInstall || incomingFiles != null
+                                val otherDialogOpen = showNetworkInspectorDialog || showSwitcherToolsInstall ||
+                                    incomingFiles != null || updateView == UpdateView.EXPANDED
                                 val dueNotice: String? = when {
                                     !appUpdateCheckDone -> null
                                     pendingUpdateInfo != null -> "update"
@@ -1143,6 +1154,7 @@ class MainActivity : ComponentActivity() {
                                     languageUpdateOffer != null -> "language"
                                     !securityReviewDone && "security" !in answeredNotices -> "security"
                                     !launcherQuestionDone && "terminal_icon" !in answeredNotices -> "terminal_icon"
+                                    linuxDue && !linuxUpdate.running -> "termux_update"
                                     else -> null
                                 }
                                 var shownNotice by remember { mutableStateOf<String?>(null) }
@@ -1162,6 +1174,17 @@ class MainActivity : ComponentActivity() {
                                     ai.antigem.ui.onboarding.StartupGate.set(appUpdateCheckDone && dueNotice == null && shownNotice == null && !otherDialogOpen)
                                 }
                                 when (shownNotice) {
+                                    "termux_update" -> if (linuxDue && !linuxUpdate.running && !otherDialogOpen) {
+                                        TermuxUpdatePrompt(
+                                            prefsForNotices, reminder = true,
+                                            onStart = {
+                                                answeredPeriod = linuxPeriod
+                                                TermuxSystemUpdate.start(applicationContext, prefsForNotices)
+                                                updateView = UpdateView.EXPANDED
+                                            },
+                                            onDismiss = { answeredPeriod = linuxPeriod }
+                                        )
+                                    }
                                     "update" -> pendingUpdateInfo?.let { updateInfo ->
                                         ai.antigem.ui.updater.AppUpdateDialog(
                                             updateInfo = updateInfo,

@@ -49,6 +49,7 @@ internal fun TerminalPage(
                         Button(launch, Modifier.fillMaxWidth()) { Text(L.settings.dialog.launchTerminalNow) }
                     }
                 }
+                TermuxUpdateAction(prefs)
                 DirectoryLinks(
                     TERMINAL_CONNECTION to Icons.Outlined.Dns,
                     TERMINAL_TEXT to Icons.Outlined.TextFields,

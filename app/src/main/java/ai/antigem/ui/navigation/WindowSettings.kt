@@ -7,6 +7,9 @@ import ai.antigem.ui.chat.*
 import ai.antigem.ui.components.NetworkInspectorDialog
 import ai.antigem.ui.components.hiddenWhileOffscreen
 import ai.antigem.ui.settings.*
+import ai.antigem.ui.settings.terminal.LocalUpdateView
+import ai.antigem.ui.settings.terminal.TermuxUpdateHost
+import ai.antigem.ui.settings.terminal.UpdateView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -33,6 +36,7 @@ internal fun WindowContent(
     val slide = key(suspended) { historySettingsSlide(entry.isSettings) }.takeUnless { suspended }
     CompositionLocalProvider(
         LocalWindowNavigation provides nav,
+        LocalUpdateView provides androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(UpdateView.CLOSED) },
         LocalDrawerSlide provides slide,
         content = content
     )
@@ -143,4 +147,5 @@ internal fun WindowSettingsLayer(vm: ChatViewModel, covered: Boolean) {
         )
         if (active && inspector) NetworkInspectorDialog(onDismiss = { inspector = false })
     }
+    if (!covered) TermuxUpdateHost(vm.authPreferences)
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,8 +62,9 @@ fun ReaTerminalDialog(session: LocalPtySession, state: ReaManager.State, onDismi
 /** One attachment for the lifetime of a visible setup terminal. Hiding it never stops the shell. */
 @Composable
 internal fun SetupPtyDialog(
-    session: LocalPtySession, title: String, status: String, error: Boolean,
-    onDismiss: () -> Unit, actions: @Composable RowScope.() -> Unit
+    session: LocalPtySession, title: String, status: String? = null, error: Boolean = false,
+    onDismiss: () -> Unit, showProgress: Boolean = false,
+    actions: @Composable RowScope.() -> Unit
 ) {
     val owner = remember(session) { Any() }
     val current = terminalOwner
@@ -71,7 +73,6 @@ internal fun SetupPtyDialog(
         onDispose { if (terminalOwner === owner) terminalOwner = null }
     }
     if (current !== owner) return
-    var compact by remember(session) { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -86,16 +87,23 @@ internal fun SetupPtyDialog(
                 Text(title,
                     Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 actions()
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, L.common.close) }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!compact) {
-                    Text(status, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp,
-                        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = onDismiss) {
+                    if (showProgress) Icon(Icons.Default.Remove, L.settings.terminal.minimizeUpdate)
+                    else Icon(Icons.Default.Close, L.common.close)
                 }
-                TextButton(onClick = { compact = !compact }) { Text(if (compact) L.common.show else L.common.hide) }
             }
+            if (status != null) {
+                var compact by remember(session) { mutableStateOf(false) }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!compact) {
+                        Text(status, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp,
+                            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = { compact = !compact }) { Text(if (compact) L.common.show else L.common.hide) }
+                }
+            }
+            if (showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LocalTerminalContent(
                     onClose = onDismiss,
