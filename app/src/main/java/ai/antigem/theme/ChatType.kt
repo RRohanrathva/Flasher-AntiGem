@@ -9,6 +9,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
 
 /** Null outside the feed so shared Markdown in Settings and the IDE keeps its own metrics. */
@@ -24,11 +25,13 @@ internal class ChatType private constructor(thinking: Boolean, family: FontFamil
         fontSize = if (thinking) 13.5.sp else 16.sp,
         lineHeight = if (thinking) 21.sp else 25.sp,
         letterSpacing = if (thinking) 0.sp else 0.1.sp,
-        lineHeightStyle = centered
+        lineHeightStyle = centered,
+        textDirection = TextDirection.Content
     )
     val code = TextStyle(
         fontFamily = mono, fontSize = if (thinking) 12.sp else 13.sp,
-        lineHeight = if (thinking) 18.sp else 20.sp, lineHeightStyle = centered
+        lineHeight = if (thinking) 18.sp else 20.sp, lineHeightStyle = centered,
+        textDirection = TextDirection.Ltr
     )
     val table = body.copy(fontSize = if (thinking) 13.sp else 14.sp, lineHeight = if (thinking) 19.sp else 21.sp)
     private val bold = body.copy(fontWeight = FontWeight.Bold)

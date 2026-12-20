@@ -29,6 +29,14 @@
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
+### 2026-12-20 · Phase 4 follow-up · Chat text direction
+
+The English replies shown in [issue #330](https://github.com/antigem/antigem/issues/330) inherited the Arabic interface’s RTL direction. Reply prose now uses the first strong character to determine its direction, with the interface direction as a fallback. Code uses a left-to-right base direction. Code blocks scroll from the first column in chat and fullscreen, and fullscreen line numbers sit on the left.
+
+Compared the horizontal code viewport in Mangi-11’s [Eta MarkdownContent.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/markdown/MarkdownContent.kt#L288-L334) (GPLv3). AntiGem applies its own text-direction rules and scopes the left-to-right layout to the code viewport.
+
+The user confirmed the floating page switcher is visible. The text changes await compilation and a phone retest with English and Arabic replies, a number-leading code line, and a long code line in both code views.
+
 ### 2026-12-20 · Phase 4 follow-up · Copy reply text
 
 The Android chat copy action keeps the reply’s Markdown and code and omits embedded thinking, tool calls, structured errors and memory blocks. Eta copies the answer field directly. AntiGem uses the same marker and fence rules as its Markdown renderer to extract text from stored replies. [Mangi-11’s Eta ChatMessageItem.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/ChatMessageItem.kt#L895-L925) (GPLv3).

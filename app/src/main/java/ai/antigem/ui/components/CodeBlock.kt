@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -456,28 +458,31 @@ fun CodeBlock(
                 val inFeed = isInFeedSelection()
                 val codeFeed = rememberFeedText(0L)
                 val reveal = rememberAnswerReveal(displayText, 0L)
-                val codeText: @Composable () -> Unit = {
-                    Text(
-                        text = displayText,
-                        color = panel?.base ?: ink.codeText,
-                        style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp),
-                        softWrap = false,
-                        onTextLayout = { codeFeed?.onTextLayout?.invoke(it); reveal?.layout(it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(horizontalScroll)
-                            .padding(horizontal = 14.dp, vertical = if (panel == null) 12.dp else 11.dp)
-                            .then(reveal?.modifier ?: Modifier)
-                            .then(codeFeed?.modifier ?: Modifier)
-                    )
-                }
-                if (inFeed) {
-                    codeText()
-                } else {
-                    // Rebuilt on expand/collapse so a live selection can't point at swapped-out text
-                    key(isExpanded) {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            codeText()
+                // Start horizontal scrolling at the first column in either interface direction.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    val codeText: @Composable () -> Unit = {
+                        Text(
+                            text = displayText,
+                            color = panel?.base ?: ink.codeText,
+                            style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp),
+                            softWrap = false,
+                            onTextLayout = { codeFeed?.onTextLayout?.invoke(it); reveal?.layout(it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(horizontalScroll)
+                                .padding(horizontal = 14.dp, vertical = if (panel == null) 12.dp else 11.dp)
+                                .then(reveal?.modifier ?: Modifier)
+                                .then(codeFeed?.modifier ?: Modifier)
+                        )
+                    }
+                    if (inFeed) {
+                        codeText()
+                    } else {
+                        // Rebuilt on expand/collapse so a live selection can't point at swapped-out text
+                        key(isExpanded) {
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                codeText()
+                            }
                         }
                     }
                 }
@@ -661,46 +666,48 @@ fun CodeBlock(
                             (1..lineCount).joinToString("\n")
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(CodeBlockBgDark)
-                                .verticalScroll(modalVerticalScroll)
-                        ) {
-                            // Line numbers gutter
-                            Text(
-                                text = lineNumbersText,
-                                style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 20.sp),
-                                color = ai.antigem.theme.AppColors.editorMuted,
-                                textAlign = TextAlign.End,
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
                                 modifier = Modifier
-                                    .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp)
-                                    .widthIn(min = 28.dp)
-                                    // line numbers: not read as "1 2 3 4 …"
-                                    .clearAndSetSemantics { }
-                            )
-
-                            // Vertical divider line
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .background(AppColors.border)
-                            )
-
-                            // Syntax-highlighted code
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(modalHorizontalScroll)
-                                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                                    .fillMaxSize()
+                                    .background(CodeBlockBgDark)
+                                    .verticalScroll(modalVerticalScroll)
                             ) {
+                                // Line numbers gutter
                                 Text(
-                                    text = cachedCode.fullText,
-                                    color = panel?.base ?: ink.codeText,
+                                    text = lineNumbersText,
                                     style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 20.sp),
-                                    softWrap = false
+                                    color = ai.antigem.theme.AppColors.editorMuted,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp)
+                                        .widthIn(min = 28.dp)
+                                        // line numbers: not read as "1 2 3 4 …"
+                                        .clearAndSetSemantics { }
                                 )
+
+                                // Vertical divider line
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(AppColors.border)
+                                )
+
+                                // Syntax-highlighted code
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(modalHorizontalScroll)
+                                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                                ) {
+                                    Text(
+                                        text = cachedCode.fullText,
+                                        color = panel?.base ?: ink.codeText,
+                                        style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 20.sp),
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
