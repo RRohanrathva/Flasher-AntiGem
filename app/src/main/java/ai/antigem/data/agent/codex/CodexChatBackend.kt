@@ -1071,6 +1071,10 @@ class CodexChatBackend(
             delivery?.rejected()
             return
         }
+        if (delivery != null && delivery.steerTurn != null) {
+            steerQueuedMessage(conv, content, delivery, delivery.steerTurn)
+            return
+        }
         // commands are read without the app's hidden notes (its global context goes in front of messages)
         val command = if (atts.isEmpty()) PromptText.collapse(content).trim() else ""
         val planTask = host.durableComposer && command.startsWith("/plan ", ignoreCase = true)
@@ -2025,6 +2029,47 @@ class CodexChatBackend(
         }
     }
 
+    private fun steerQueuedMessage(conv: Conversation, content: String, delivery: QueueDelivery, turn: QueueTurn) {
+        backendScope.launch(worker) {
+            fun isCurrentTurn() = turn.chat == conv.id && attachedId == turn.chat && isSelected(turn.chat) &&
+                transcript.isTurnActive && transcript.activeTurnId == turn.id &&
+                pendingAll.values.none { it.threadId == turn.chat } && queuedMessages.value.isEmpty()
+
+            if (!isCurrentTurn()) {
+                delivery.defer()
+                return@launch
+            }
+            val notes = mutableListOf<String>()
+            val inputs = mutableListOf<JsonObject>()
+            val workspace = workspacePath(conv).orEmpty()
+            for (attachment in delivery.message.attachments) {
+                if (delivery.result.isCompleted) return@launch
+                if (!attachmentInput(attachment, workspace, inputs, notes)) {
+                    delivery.rejected()
+                    return@launch
+                }
+            }
+            if (delivery.result.isCompleted) return@launch
+            if (!isCurrentTurn()) {
+                delivery.defer()
+                return@launch
+            }
+            val text = (listOf(content.trim()) + notes).filter { it.isNotBlank() }.joinToString("\n\n")
+            val input = JsonArray(listOf(textInput(text.ifBlank { "See the attached file." })) + inputs)
+            steerTurn(turn, input, "agm_${delivery.message.id}")
+                .onSuccess { delivery.accepted() }
+                .onFailure { delivery.rejected() }
+        }
+    }
+
+    private suspend fun steerTurn(turn: QueueTurn, input: JsonArray, clientId: String?) =
+        client.rpc("turn/steer", buildJsonObject {
+            put("threadId", turn.chat)
+            put("expectedTurnId", turn.id)
+            put("input", input)
+            clientId?.let { put("clientUserMessageId", it) }
+        })
+
     /** "Send now": the queued message joins the running turn (Codex reads it at its next step) instead of waiting. */
     fun sendQueuedNow(id: String) {
         backendScope.launch(worker) {
@@ -2037,10 +2082,7 @@ class CodexChatBackend(
             val item = client.rpc("thread/queue/list", buildJsonObject { put("threadId", tid) }).getOrNull()
                 .obj().a("data").orEmpty().mapNotNull { it.obj() }.firstOrNull { it.str("id") == id } ?: return@launch
             client.rpc("thread/queue/delete", buildJsonObject { put("threadId", tid); put("queuedSubmissionId", id) })
-            client.rpc("turn/steer", buildJsonObject {
-                put("threadId", tid); put("expectedTurnId", turnId); put("input", item.a("input") ?: JsonArray(emptyList()))
-                item.str("clientUserMessageId")?.let { put("clientUserMessageId", it) }
-            }).onFailure {
+            steerTurn(QueueTurn(tid, turnId), item.a("input") ?: JsonArray(emptyList()), item.str("clientUserMessageId")).onFailure {
                 // the turn ended meanwhile: queue it again so it runs next
                 client.rpc("thread/queue/add", buildJsonObject {
                     put("threadId", tid); put("input", item.a("input") ?: JsonArray(emptyList()))

@@ -29,6 +29,14 @@
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
+### 2026-12-20 · Phase 5 follow-up · Codex queue steering
+
+The queued-row arrow sends one selected message to the active Codex turn. The optional Codex choice in Message queue settings also steers new composer sends. Queue is the default and existing rows continue to wait for normal delivery. The other agent backends offer Stop and send when they expose an interruptible reply. Codex binds each steering attempt to the current thread and turn, keeps a message queued if the target changes before delivery, and retains unconfirmed messages for review.
+
+Compared the per-row action with `ui/components/chat/AgentChatQueueStrip.kt` and the composer controls in `ui/components/chat/AgentChatInputBar.kt` from Mangi-11’s [Eta revision 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95), GPLv3. AntiGem keeps its existing arrow, separate Stop button and taller editor. Codex uses AntiGem’s existing Codex `turn/steer` request.
+
+Added source tests for a selected row, composer steering and turn changes. Builds, tests and device checks are pending.
+
 ### 2026-12-17 · Phase 5 follow-up · Stop and send
 
 AntiGem’s app queue keeps the row-specific action from Mangi-11’s [Eta revision 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95), in `ui/components/chat/AgentChatQueueStrip.kt`, `ui/state/AgentAppState.kt` and `ui/state/AgentMessageQueueReducer.kt`. AntiGem keeps the existing ↑, composer and taller editor. During a live reply the arrow uses AntiGem’s Stop dialog with a tool interruption warning. Confirming reserves only the chosen row, waits for cancellation and sends it with its attachments. Automatic delivery waits for the replacement reply. Idle ↑ sends directly. DSH requires the updated bridge and companion plugin for turn-only cancellation.

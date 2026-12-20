@@ -896,10 +896,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 else -> PromptExpansion.hidden(memory) + prompt
             }
             val target = if (delivery != null) queueTarget() else null
-            // Stop and send has already observed idle. A busy target here belongs to a newer turn.
-            if (delivery != null && (target == null || destination != target.key || target.busy || !target.available)) {
-                delivery.rejected()
+            if (delivery != null && (target == null || destination != target.key || !target.accepts(delivery.steerTurn))) {
+                if (delivery.steerTurn != null) delivery.defer() else delivery.rejected()
             } else backendOf(currentConversation.value?.agent).sendMessage(prepared, delivery)
+        }
+        if (delivery?.steerTurn != null) {
+            send(null)
+            return true
         }
         // Settings → Agents → Agent memory: a chat's first message also carries the memory text from the bridge (it
         // waits for it briefly); messages typed meanwhile go after it, in order
@@ -2260,14 +2263,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return QueueTarget(
             queueKey(c.agent, c.id), busy, ready,
             failed = backend.conversationError.value != null || (finished && last.content.contains("<!-- error")),
-            completedHistory = finished, canSendNow = canInterrupt, turn = turn
+            completedHistory = finished, canSendNow = canInterrupt, turn = turn,
+            canSteer = c.agent == AgentKind.CODEX && canInterrupt
         )
     }
 
     val messageQueue = MessageQueueManager(
         viewModelScope, AndroidQueueStorage(application), ::queueTarget,
         deliver = { key, delivery ->
-            if (key == queueTarget()?.key) sendNow(delivery.message.text, delivery) else delivery.rejected()
+            if (key == queueTarget()?.key) sendNow(delivery.message.text, delivery)
+            else if (delivery.steerTurn != null) delivery.defer() else delivery.rejected()
         },
         interrupt = { key, turn, message ->
             backendOf(key.agent).interruptForQueue(turn, message)

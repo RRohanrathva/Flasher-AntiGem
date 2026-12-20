@@ -13,6 +13,7 @@ import java.io.IOException
 class MessageQueueManagerTest {
     private val a = QueueKey(AgentKind.AGY, "same-id", "local")
     private val b = a.copy(agent = AgentKind.CLAUDE)
+    private val codex = a.copy(agent = AgentKind.CODEX)
     private var target = QueueTarget(a, busy = true, available = true)
     private val sent = mutableListOf<QueueDelivery>()
     private var saves = emptyList<ChatQueue>()
@@ -55,6 +56,71 @@ class MessageQueueManagerTest {
         finished(target.key.agent, target.key.chat, failed, stop)
     }
     private fun TestScope.tick(ms: Long = 1000) { advanceTimeBy(ms); runCurrent() }
+
+    @Test fun codexArrowSteersOnlyTheSelectedRow() = runTest {
+        target = QueueTarget(codex, busy = true, available = true, canSendNow = true, turn = turn, canSteer = true)
+        val m = manager()
+        m.add("wait")
+        m.add("also check the logs")
+        val view = m.view.value!!
+        val (first, followUp) = view.queue.items
+        assertEquals(turn, view.steerTurn)
+        assertFalse(view.autoReady)
+        m.send(codex, followUp.id, steerTurn = view.steerTurn)
+        runCurrent()
+        assertEquals(turn, sent.single().steerTurn)
+        assertEquals(followUp, sent.single().message)
+        assertTrue(interrupts.isEmpty())
+        sent.single().accepted()
+        tick(5000)
+        assertEquals(listOf(first), m.view.value!!.queue.items)
+        assertEquals(1, sent.size)
+        m.finish()
+        tick()
+        assertEquals(first, sent.last().message)
+        assertNull(sent.last().steerTurn)
+    }
+
+    @Test fun enablingComposerSteerSendsOnlyNewMessagesToTheCurrentTurn() = runTest {
+        target = QueueTarget(codex, busy = true, available = true, canSendNow = true, turn = turn, canSteer = true)
+        val m = manager()
+        m.add("already waiting")
+        m.configure(settings.copy(steerCodex = true))
+        assertTrue(m.canSteerFromComposer.value)
+        m.add("check the logs")
+        m.add("check the docs too")
+        m.add("/compact")
+        runCurrent()
+        assertEquals("check the logs", sent.single().message.text)
+        sent.single().accepted()
+        runCurrent()
+        assertEquals("check the docs too", sent.last().message.text)
+        assertTrue(sent.all { it.steerTurn == turn })
+        sent.last().accepted()
+        runCurrent()
+        assertEquals(listOf("already waiting", "/compact"), m.view.value!!.queue.items.map { it.text })
+    }
+
+    @Test fun steeringDuringATurnChangeLeavesTheMessageQueued() = runTest {
+        target = QueueTarget(codex, busy = true, available = true, canSendNow = true, turn = turn, canSteer = true)
+        readMs = 50
+        val m = manager()
+        m.add("follow-up")
+        val row = m.view.value!!.queue.items.single()
+        m.send(codex, row.id, steerTurn = turn)
+        runCurrent()
+        val nextTurn = turn.copy(id = "next")
+        target = target.copy(turn = nextTurn)
+        tick(50)
+        assertTrue(sent.isEmpty())
+        assertEquals(row, m.view.value!!.queue.items.single())
+        m.send(codex, row.id, steerTurn = nextTurn)
+        tick(50)
+        sent.single().defer()
+        runCurrent()
+        assertNull(m.view.value!!.queue.paused)
+        assertEquals(row, m.view.value!!.queue.items.single())
+    }
 
     @Test fun confirmedArrowInterruptsOnlyForSelectedRowAndWaitsForReplacement() = runTest {
         target = target.copy(canSendNow = true, turn = turn)

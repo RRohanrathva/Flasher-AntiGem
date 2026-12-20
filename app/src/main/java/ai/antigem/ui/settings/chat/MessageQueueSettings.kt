@@ -39,6 +39,16 @@ internal fun MessageQueueSettings(manager: ai.antigem.data.agent.queue.MessageQu
                 }
             }
         }
+        if (settings.enabled) part("codex", "choice", "queue.codexMode") {
+            SettingsCardRow {
+                SearchableSetting(SettingsSection.MESSAGE_QUEUE, L.queue.codexMode, keywords = "codex queue steer current turn follow up") {
+                    SettingsChoice(
+                        L.queue.codexMode, settings.steerCodex,
+                        listOf(false to L.queue.codexQueue, true to L.queue.codexSteer)
+                    ) { manager.configure(settings.copy(steerCodex = it)) }
+                }
+            }
+        }
         if (settings.enabled) part("delivery", "time", "queue.automatic", "queue.delay") {
             SettingsCardRow {
                 SearchableSetting(SettingsSection.MESSAGE_QUEUE, L.queue.automatic, hint = L.queue.deliveryInfo, keywords = "manual queue delivery") {

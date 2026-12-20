@@ -93,6 +93,7 @@ internal fun AppQueueCard(manager: MessageQueueManager, view: QueueView, enabled
                 q.paused == QueuePause.ERROR -> L.queue.failed
                 paused && view.automatic -> L.queue.paused
                 !view.available -> L.queue.offline
+                view.steerTurn != null && q.items.any { canSteerMessage(it.text) } -> L.queue.steerHint
                 !view.canSend && view.canSendNow -> L.queue.forceHint
                 !view.canSend -> L.queue.waiting
                 !view.automatic -> L.queue.ready
@@ -106,6 +107,7 @@ internal fun AppQueueCard(manager: MessageQueueManager, view: QueueView, enabled
                     itemsIndexed(q.items, key = { _, item -> item.id }) { index, item ->
                         val sending = item.id == q.sending
                         val label = item.text.take(180).replace('\n', ' ').trim()
+                        val steer = view.steerTurn.takeIf { canSteerMessage(item.text) }
                         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (count > 1 && q.sending == null) {
                                 Icon(Icons.Rounded.DragIndicator, L.queue.drag,
@@ -145,10 +147,15 @@ internal fun AppQueueCard(manager: MessageQueueManager, view: QueueView, enabled
                                     Icon(Icons.Rounded.Edit, L.queue.edit, Modifier.size(16.dp), tint = AppColors.textSecondary)
                                 }
                                 IconButton({
-                                    if (view.canSend) manager.send(key, item.id)
-                                    else view.turn?.let { confirmSend = item.id to it }
-                                }, button, enabled = view.canSendNow) {
-                                    Icon(Icons.Rounded.ArrowUpward, L.components.queuedMessagesCard.sendNowValue(label.take(60)), Modifier.size(19.dp))
+                                    when {
+                                        steer != null -> manager.send(key, item.id, steerTurn = steer)
+                                        view.canSend -> manager.send(key, item.id)
+                                        else -> view.turn?.let { confirmSend = item.id to it }
+                                    }
+                                }, button, enabled = view.canSendNow || steer != null) {
+                                    val description = if (steer != null) L.queue.steerNow(label.take(60))
+                                        else L.components.queuedMessagesCard.sendNowValue(label.take(60))
+                                    Icon(Icons.Rounded.ArrowUpward, description, Modifier.size(19.dp))
                                 }
                                 IconButton({ manager.remove(key, item.id) }, button) {
                                     Icon(Icons.Rounded.Close, L.components.queuedMessagesCard.deleteValue(label.take(60)),
