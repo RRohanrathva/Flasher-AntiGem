@@ -29,6 +29,8 @@ class ChatSessionStore {
     val conversationError = MutableStateFlow<String?>(null)
     val userEmail = MutableStateFlow<String?>(null)
     val attachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
+    /** Copies across all drafts, including the one left when opening a saved chat. */
+    val attachmentProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val terminatedToolDialog = MutableStateFlow<Pair<ToolCall, String>?>(null)
 
     fun activeAgent(scope: CoroutineScope, fallback: AgentKind) = currentConversation

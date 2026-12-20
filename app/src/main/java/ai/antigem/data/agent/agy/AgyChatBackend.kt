@@ -904,14 +904,21 @@ class AgyChatBackend(
                             "online" -> {
                                 _isServerOnline.value = true
                                 _isBridgeOnline.value = true
+                                _isReconnecting.value = false
                                 _conversationError.value = null
                                 syncAgyConversations(force = true)
                                 val curConv = _currentConversation.value
                                 val curId = curConv?.id
-                                if (!curId.isNullOrBlank() && curId != "new" && curConv.title != "New Chat") {
-                                    _conversationError.value = null
-                                    _isLoadingConversation.value = true
-                                    startPersistentStream(curId)
+                                if (curConv?.agent == AgentKind.AGY && !curId.isNullOrBlank() && curId != "new" &&
+                                    (curConv.title != "New Chat" || _conversations.value.any { it.id == curId })) {
+                                    // A stream with messages can survive a monitor outage. Reopen a stalled
+                                    // first read on reconnect, leaving active turns and uploads alone.
+                                    if (activeStreamConversationId == curId && _messages.value.isEmpty() &&
+                                        _isLoadingConversation.value && !isPromptInFlight) {
+                                        persistentStreamJob?.cancel()
+                                        persistentStreamJob = null
+                                    }
+                                    startPersistentStream(curId, openingSavedChat = true)
                                 }
                                 checkAgyAuthStatus(userInitiated = false)
                                 refreshQuotas()
@@ -939,13 +946,17 @@ class AgyChatBackend(
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    _isServerOnline.value = false
-                    _isBridgeOnline.value = false
-                    agyBridgeService.resetState()
-                    ai.antigem.data.remote.BridgeInfo.reset()
-                    delay(1000)
+                    Log.w("AgyChatBackend", "Retrying bridge monitor after ${e.javaClass.simpleName}")
                 }
+                // Both a clean socket close and a failed ping need a reconnect. Neither
+                // implies that the hub exited or that any of its turns stopped.
+                _isServerOnline.value = false
+                _isBridgeOnline.value = false
+                ai.antigem.data.remote.BridgeInfo.reset()
+                delay(1000)
             }
         }
 
@@ -1450,7 +1461,15 @@ class AgyChatBackend(
         isPromptInFlight = false
         hasStartedRunning = false
         hasSeenTurnActivity = false
-        resetEngineNow(id)
+        // A cancelled chat can still be finishing a large frame. Do not mutate its engine
+        // concurrently or wait on the UI thread. The new stream resets under the mutex below.
+        if (engineLock.tryLock()) {
+            try {
+                trajectoryEngine.reset(id, force = true)
+            } finally {
+                engineLock.unlock()
+            }
+        }
         ai.antigem.ui.components.ToolCallExpansionCache.setChat(id)
         ai.antigem.ui.components.CodeBlockExpansionCache.setChat(id)
         currentTrajectoryId = ""
@@ -1573,15 +1592,14 @@ class AgyChatBackend(
 
             engineLock.withLock {
                 if (trajectoryEngine.conversationId != conversationId || _messages.value.isEmpty()) {
-                    trajectoryEngine.reset(conversationId)
+                    trajectoryEngine.reset(conversationId, force = openingSavedChat && !isPromptInFlight)
                 }
             }
 
             Log.d("CHAT_OPEN_DEBUG", "🌊 [ChatViewModel.startPersistentStream] Starting loop for $conversationId on $hubUrl")
             ai.antigem.ui.chat.ChatPerf.mark("request", "hub stream", conversationId)
-            // a long chat opens on its newest steps: the hub sends only those (the screen asks for older ones with
-            // loadOlder as its list nears the top). The page ends past the chat list's step count, which can be behind
-            // a running chat; a short first frame supplies a corrected count for one bounded retry.
+            // A short first frame supplies the corrected count for one bounded retry.
+            // The screen asks for older steps only when the list nears the top.
             fun knownCount(): Int = _conversations.value.find { it.id == conversationId }?.stepCount?.takeIf { it > 0 }
                 ?: _currentConversation.value?.takeIf { it.id == conversationId }?.stepCount ?: 0
             // A restored chat may reconnect before the sidebar subscription has published its first count.
@@ -1592,11 +1610,11 @@ class AgyChatBackend(
             }
             val stepCount = knownCount()
             val tail = ai.antigem.ui.chat.ChatPerf.probe("agy_tail")?.toIntOrNull() ?: (stepsWanted[conversationId] ?: OPEN_STEPS)
-            var stepsPage = if (stepCount == 0 && !isPromptInFlight &&
-                (openingSavedChat || _conversations.value.any { it.id == conversationId })) {
-                exa.language_server_pb.Slice(0, tail + PAGE_END_SLACK)
-            } else if (stepCount > tail + MIN_OLDER_STEPS) {
-                exa.language_server_pb.Slice(start_index = stepCount - tail, end_index_exclusive = stepCount + PAGE_END_SLACK)
+            // Restores can have an unknown, stale or placeholder count (older bridges sent 1).
+            // Bound even the first page. The first frame's total_length corrects the start below.
+            val saved = openingSavedChat || _conversations.value.any { it.id == conversationId }
+            var stepsPage = if (stepCount > tail + MIN_OLDER_STEPS || (saved && !isPromptInFlight)) {
+                historyPage(stepCount, tail)
             } else null
             // Executor indices are independent of step indices. If the first slice is short of the
             // newest executor, the response gives us its true count to request the tail once.
@@ -1606,6 +1624,7 @@ class AgyChatBackend(
                 else exa.language_server_pb.Slice(0, 64)
             }
             var correctedSteps = false
+            var openRetries = 0
             loadedFrom[conversationId] = stepsPage?.start_index ?: 0
             // debug probe P2 of docs/chat_fixes (off unless files/chat_perf_probe asks)
             val probeNoRehydrate = ai.antigem.ui.chat.ChatPerf.probe("agy_norehydrate") == "1"
@@ -1648,7 +1667,7 @@ class AgyChatBackend(
                                                     exa.language_server_pb.Slice(n - 16, n) else null
                                                 !correctedSteps && total > 0 -> {
                                                     correctedSteps = true
-                                                    stepsPage = exa.language_server_pb.Slice((total - tail).coerceAtLeast(0), total + PAGE_END_SLACK)
+                                                    stepsPage = historyPage(total, tail)
                                                 }
                                                 total in 1..tail -> stepsPage = null
                                                 else -> error("The hub did not return the requested history page")
@@ -1733,7 +1752,18 @@ class AgyChatBackend(
                                         refreshQueuedMessages(conversationId)
 
                                         showEngineMessages(msgs, msgsVersion)
-                                        if (historyChunk) adoptChatModelFromHistory(conversationId, msgs)
+                                        if (historyChunk) {
+                                            val count = update?.main_trajectory_update?.steps_update?.total_length ?: 0
+                                            if (count > 0 && (stepCount <= 1 || correctedSteps)) {
+                                                _currentConversation.update { current ->
+                                                    if (current?.id == conversationId) current.copy(stepCount = count) else current
+                                                }
+                                                _conversations.update { chats ->
+                                                    chats.map { if (it.id == conversationId) it.copy(stepCount = count) else it }
+                                                }
+                                            }
+                                            adoptChatModelFromHistory(conversationId, msgs)
+                                        }
                                     }
                                     if (msgs.isNotEmpty() && activeStreamConversationId == conversationId) {
                                         // (the chat screen prewarms the newest replies itself, in the app's theme: not again
@@ -1792,6 +1822,24 @@ class AgyChatBackend(
                         delay(500)
                         isFirstChunk = true
                         continue
+                    }
+                    // On a saturated uplink the history connection can fail independently
+                    // of the status monitor. Retry only the read subscription, never a prompt.
+                    if (isFirstChunk && saved && AuthPreferences.isRemoteEndpoint() &&
+                        (failure == null || failure is ai.antigem.data.remote.services.AgyRpcError.DaemonOffline ||
+                            failure is java.io.IOException) &&
+                        agyBridgeService.hubStatus.value.status !in setOf("stopped", "error")) {
+                        val copying = store.attachmentProgress.value.isNotEmpty()
+                        val waitMs = historyRetryDelay(openRetries, copying)
+                        if (waitMs != null) {
+                            // A large copy can outlast the normal retry budget. Wake immediately
+                            // when the last copy finishes, even if its draft is off screen.
+                            if (copying) {
+                                withTimeoutOrNull(waitMs) { store.attachmentProgress.first { it.isEmpty() } }
+                            } else delay(waitMs)
+                            openRetries++
+                            continue
+                        }
                     }
                     streamFailure?.let { throw it }
 
@@ -3540,8 +3588,17 @@ private const val PREFETCH_IMAGES = 8
 private const val OPEN_STEPS = 120
 private const val OLDER_STEPS = 150
 private const val MIN_OLDER_STEPS = 40
-/** A page asks for steps up to the chat list's step count plus this (the list can be behind a running chat). */
-private const val PAGE_END_SLACK = 100_000
+internal fun historyRetryDelay(attempt: Int, copying: Boolean): Long? = when {
+    attempt < 4 -> 1000L shl attempt
+    copying -> 15_000L
+    else -> null
+}
+
+/** Allow a few new steps while the sidebar catches up, never an unbounded prefix. */
+internal fun historyPage(count: Int, tail: Int): exa.language_server_pb.Slice {
+    val start = if (count > tail + MIN_OLDER_STEPS) count - tail else 0
+    return exa.language_server_pb.Slice(start, (start.toLong() + tail + MIN_OLDER_STEPS).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+}
 /** Messages of the open chat above which trimToNewest goes back to its newest steps. */
 private const val TRIM_MESSAGES = 80
 /** How many of the newest messages the picture prefetch looks at. */

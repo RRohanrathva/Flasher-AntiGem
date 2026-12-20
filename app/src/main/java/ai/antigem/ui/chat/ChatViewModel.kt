@@ -31,6 +31,17 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import ai.antigem.ui.components.SharedConversationData
+import ai.antigem.ui.components.AppToastHelper
+import ai.antigem.ui.components.ChatToastType
+import ai.antigem.ui.components.archiveTitle
+import ai.antigem.ui.components.stageSharedChat
+import ai.antigem.data.security.UserConfirm
+import java.io.File
+import okio.buffer
+import okio.source
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1682,7 +1693,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Files being copied to the bridge machine: attachment id → 0..1, shown on their chips. Sending waits for them. */
-    private val _attachmentProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    private val _attachmentProgress = store.attachmentProgress
     val attachmentProgress: StateFlow<Map<String, Float>> = _attachmentProgress.asStateFlow()
     private val uploadJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     /** The copy folder made for each attachment picked here (deleted if the chip is removed before sending). */
@@ -2600,112 +2611,109 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
 
     private var sharedConversationLoadJob: Job? = null
+    private val _sharedBytes = MutableStateFlow(0L)
+    val sharedBytes = _sharedBytes.asStateFlow()
 
     /**
      * A chat file another app opened or shared with AntiGem. It is imported only after the user agrees (a planted chat
      * is a prompt injection waiting for "continue"), and replaces a chat with the same id only after a second yes.
      */
     fun loadSharedConversationFromUri(context: Context, uri: Uri, name: String? = null) {
-        sharedConversationLoadJob?.cancel()
+        cancelSharedConversationLoading()
+        val app = context.applicationContext
         _isSharedConversationLoading.value = true
-        sharedConversationLoadJob = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var temp: File? = null
             try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val shownTitle = sharedArchiveTitle(bytes) ?: name ?: "chat"
-                    val notImported = suspend {
-                        withContext(Dispatchers.Main) {
-                            ai.antigem.ui.components.AppToastHelper.showToast(L.chat.viewModel.theChatWasNotImported, ai.antigem.ui.components.ChatToastType.INFO)
+                val staged = withContext(Dispatchers.IO) {
+                    val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared chat")
+                    input.source().buffer().use { source ->
+                        val archive = source.rangeEquals(0L, ZIP_HEADER)
+                        val title = if (archive) {
+                            source.request(64L * 1024)
+                            archiveTitle(source.peek().readByteArray(minOf(source.buffer.size, 64L * 1024)))
+                        } else null
+                        val label = title ?: name ?: "chat"
+                        if (!UserConfirm.ask(app, L.chat.viewModel.importThisChat,
+                                L.chat.viewModel.titleWasOpenedInAntigemFrom(label), L.chat.viewModel.importChat)
+                        ) return@withContext null
+                        val dir = File(app.cacheDir, "incoming-chats").apply { mkdirs() }
+                        val file = File.createTempFile("chat-", ".part", dir)
+                        temp = file
+                        stageSharedChat(source.inputStream(), file) { bytes ->
+                            if (isActive) _sharedBytes.value = bytes
                         }
+                        Triple(file, archive, label)
                     }
-                    if (!ai.antigem.data.security.UserConfirm.ask(context, L.chat.viewModel.importThisChat,
-                            L.chat.viewModel.titleWasOpenedInAntigemFrom(shownTitle), L.chat.viewModel.importChat)
-                    ) {
-                        notImported()
-                        return@launch
-                    }
-                    // The restore is done by the local server (bridge) alone, but at app launch it may not be up yet:
-                    // retry while it is unreachable. An HTTP answer (e.g. not an archive) is final.
-                    var restoreRes = agyBridgeService.restoreConversationArchive(bytes)
-                    val giveUpAt = System.currentTimeMillis() + 60_000
-                    var told = false
-                    while (restoreRes.isFailure && restoreRes.exceptionOrNull()?.message?.startsWith("HTTP ") != true &&
-                        System.currentTimeMillis() < giveUpAt && isActive
-                    ) {
-                        if (!told) {
-                            told = true
-                            withContext(Dispatchers.Main) {
-                                ai.antigem.ui.components.AppToastHelper.showToast(L.chat.viewModel.waitingForTheLocalServerTo, ai.antigem.ui.components.ChatToastType.INFO)
-                            }
-                        }
-                        delay(1_500)
-                        restoreRes = agyBridgeService.restoreConversationArchive(bytes)
-                    }
-                    // the chat is here already: replace it only when the user says so
-                    if (restoreRes.exceptionOrNull()?.message?.startsWith("HTTP 409") == true) {
-                        if (!ai.antigem.data.security.UserConfirm.ask(context, L.chat.viewModel.replaceTheExistingChat,
-                                L.chat.viewModel.thisChatTitleIsAlreadyIn(shownTitle), L.common.replace)
-                        ) {
-                            notImported()
-                            return@launch
-                        }
-                        restoreRes = agyBridgeService.restoreConversationArchive(bytes, replace = true)
-                    }
-                    if (restoreRes.isSuccess) {
-                        val restored = restoreRes.getOrThrow()
-                        if (!isActive) return@launch
-                        val newConv = ai.antigem.domain.model.Conversation(
-                            id = restored.id,
-                            title = restored.title,
-                            updatedAt = System.currentTimeMillis(),
-                            createdAt = System.currentTimeMillis(),
-                            stepCount = restored.stepsCount
-                        )
-                        _conversations.value = listOf(newConv) + _conversations.value.filter { it.id != restored.id }
-                        val hubReady = systemConnectionState.value.isReady
-                        withContext(Dispatchers.Main) {
-                            ai.antigem.ui.components.AppToastHelper.showToast(
-                                if (hubReady) L.chat.viewModel.chatRestoredTitle(restored.title)
-                                else L.chat.viewModel.chatRestoredTitleItOpensOnce(restored.title),
-                                ai.antigem.ui.components.ChatToastType.SUCCESS
-                            )
-                        }
-                        _isSharedConversationLoading.value = false
-                        openRestoredWhenAgyReady(restored.id)
-                        return@launch
-                    }
+                }
+                if (staged == null) {
+                    AppToastHelper.showToast(L.chat.viewModel.theChatWasNotImported, ChatToastType.INFO)
+                    return@launch
+                }
+                val (file, archive, label) = staged
+                if (!archive) {
+                    val preview = withContext(Dispatchers.IO) { SharedConversationData.index(file, label) }
+                    _sharedConversationPreview.value = preview
+                    temp = null // the viewer owns the file until dismissal
+                    return@launch
+                }
 
-                    val parsed = ai.antigem.ui.components.ConversationShareHelper.parseSharedConversation(bytes.inputStream())
-                    if (!isActive) return@launch
-                    _sharedConversationPreview.value = parsed
-                    withContext(Dispatchers.Main) {
-                        ai.antigem.ui.components.AppToastHelper.showToast(L.chat.viewModel.loadedSharedChatTitle(parsed.title), ai.antigem.ui.components.ChatToastType.SUCCESS)
+                // Never parse a rejected binary archive as JSONL. Only retry an unreachable bridge.
+                val bridge = AuthPreferences.currentBridgeHttpUrl
+                var result = agyBridgeService.restoreConversationArchive(file, bridge)
+                val deadline = android.os.SystemClock.elapsedRealtime() + 60_000
+                var told = false
+                while (result.exceptionOrNull() is java.net.ConnectException &&
+                    android.os.SystemClock.elapsedRealtime() < deadline) {
+                    if (!told) {
+                        told = true
+                        AppToastHelper.showToast(L.chat.viewModel.waitingForTheLocalServerTo, ChatToastType.INFO)
                     }
+                    delay(1_500)
+                    result = agyBridgeService.restoreConversationArchive(file, bridge)
                 }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) return@launch
-                Log.e("ChatViewModel", "Failed to load shared conversation from uri $uri: ${e.message}", e)
-                withContext(Dispatchers.Main) {
-                    ai.antigem.ui.components.AppToastHelper.showToast(L.chat.viewModel.failedToLoadSharedChatFile, ai.antigem.ui.components.ChatToastType.ERROR)
+                if (result.exceptionOrNull()?.message == "HTTP 409") {
+                    if (!UserConfirm.ask(app, L.chat.viewModel.replaceTheExistingChat,
+                            L.chat.viewModel.thisChatTitleIsAlreadyIn(label), L.common.replace)) {
+                        AppToastHelper.showToast(L.chat.viewModel.theChatWasNotImported, ChatToastType.INFO)
+                        return@launch
+                    }
+                    result = agyBridgeService.restoreConversationArchive(file, bridge, replace = true)
                 }
-            } finally {
+                val restored = result.getOrThrow()
+                ChatTails.forget(restored.id)
+                val newConv = Conversation(
+                    id = restored.id, title = restored.title,
+                    updatedAt = System.currentTimeMillis(), createdAt = System.currentTimeMillis(),
+                    stepCount = restored.stepsCount
+                )
+                _conversations.update { list -> listOf(newConv) + list.filter { it.id != restored.id } }
+                AppToastHelper.showToast(
+                    if (systemConnectionState.value.isReady) L.chat.viewModel.chatRestoredTitle(restored.title)
+                    else L.chat.viewModel.chatRestoredTitleItOpensOnce(restored.title),
+                    ChatToastType.SUCCESS
+                )
                 _isSharedConversationLoading.value = false
-            }
-        }
-    }
-
-    /** The title in a `.antigem` archive's manifest.json, for the import question (null: none). */
-    private fun sharedArchiveTitle(bytes: ByteArray): String? = runCatching {
-        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (entry.name == "manifest.json") {
-                    return@runCatching org.json.JSONObject(zip.readBytes().toString(Charsets.UTF_8)).optString("title").trim().take(80).ifBlank { null }
+                withContext(Dispatchers.IO) { file.delete() }
+                temp = null
+                openRestoredWhenAgyReady(restored.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.e("ChatViewModel", "Failed to load shared conversation", e)
+                AppToastHelper.showToast(L.chat.viewModel.failedToLoadSharedChatFile, ChatToastType.ERROR)
+            } finally {
+                if (sharedConversationLoadJob === currentCoroutineContext()[Job]) {
+                    sharedConversationLoadJob = null
+                    _isSharedConversationLoading.value = false
                 }
+                temp?.let { file -> withContext(NonCancellable + Dispatchers.IO) { file.delete() } }
             }
-            null
         }
-    }.getOrNull()
+        sharedConversationLoadJob = job
+        job.start()
+    }
 
     /**
      * A restored Antigravity chat can only be shown once the hub is up (its steps come from the hub): open it then.
@@ -2723,18 +2731,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val now = store.currentConversation.value
         val userMovedOn = now != null && now.id != before && now.title != "New Chat"
         if (userMovedOn) return
-        withContext(Dispatchers.Main) { selectConversation(id) }
+        // Replacing the open chat must not hit the "already active" fast path.
+        if (now?.id == id && now.agent == AgentKind.AGY) agyBackend.detach()
+        selectConversation(id, AgentKind.AGY)
     }
 
     fun cancelSharedConversationLoading() {
         sharedConversationLoadJob?.cancel()
         sharedConversationLoadJob = null
         _isSharedConversationLoading.value = false
-        _sharedConversationPreview.value = null
+        _sharedBytes.value = 0L
+        dismissSharedConversation()
     }
 
     fun dismissSharedConversation() {
+        val preview = _sharedConversationPreview.value ?: return
         _sharedConversationPreview.value = null
+        viewModelScope.launch(Dispatchers.IO) { preview.discard() }
     }
 
     fun dismissIncomingMarkdownPreview() {
@@ -2812,6 +2825,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        _sharedConversationPreview.value?.discard()
         super.onCleared()
         try {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -2821,6 +2835,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        val ZIP_HEADER = okio.ByteString.of(0x50, 0x4b, 0x03, 0x04)
         /** An image picked in Files on a remote bridge is downloaded to be shrunk only up to this size (else: path only). */
         const val MAX_IMAGE_DOWNLOAD_BYTES = 50L * 1024 * 1024
     }

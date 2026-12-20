@@ -26,6 +26,10 @@ object CacheJanitor {
         if (!force && now - lastRun < MIN_INTERVAL_MS) return
         lastRun = now
         FOLDERS.forEach { trim(File(context.cacheDir, it)) }
+        // Import files are removed when their viewer closes. Clean up after a killed process.
+        File(context.cacheDir, "incoming-chats").listFiles()?.forEach {
+            if (it.lastModified() < now - MAX_AGE_MS) it.delete()
+        }
     }
 
     fun trim(dir: File, maxBytes: Long = MAX_BYTES) {

@@ -1024,7 +1024,7 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		Title:        title,
 		CreatedAt:    nowFormatted,
 		LastActivity: nowFormatted,
-		StepsCount:   1,
+		StepsCount:   0, // Unknown until the hub opens the restored trajectory.
 		IsRunning:    false,
 	}
 

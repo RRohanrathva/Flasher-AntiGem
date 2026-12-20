@@ -767,9 +767,20 @@ fun ChatScreen(
         ai.antigem.data.remote.BridgeInfo.installAgy()
         navigation.settings(SettingsLaunch(SettingsSection.AGY_CLI))
     }
+    val remoteDisconnected = AuthPreferences.isRemoteEndpoint() &&
+        systemConnectionState is ai.antigem.data.remote.SystemConnectionState.Offline && hubStatus.status != "stopped"
+    var reconnectGrace by remember(remoteDisconnected) { mutableStateOf(remoteDisconnected) }
+    LaunchedEffect(remoteDisconnected) {
+        if (remoteDisconnected) {
+            kotlinx.coroutines.delay(15_000)
+            reconnectGrace = false
+        }
+    }
     val agyEntry = if (ai.antigem.domain.model.AgentKind.AGY in enabledAgents) {
         ai.antigem.ui.agents.agyStatusEntry(
             state = systemConnectionState,
+            remoteDisconnected = remoteDisconnected,
+            reconnectGrace = reconnectGrace,
             authInfo = agyAuthInfo,
             isAuthBusy = isAuthBusy,
             inStartupGrace = isInitialGracePeriod,
@@ -2822,7 +2833,8 @@ fun ChatScreen(
         ) { edges ->
             val sysStatus = systemConnectionState.status
             val isServerInitializing = sysStatus == ai.antigem.data.remote.SystemStatus.STARTING || sysStatus == ai.antigem.data.remote.SystemStatus.ACQUIRING_CSRF || (sysStatus == ai.antigem.data.remote.SystemStatus.OFFLINE && isInitialGracePeriod)
-            val isServerStopped = sysStatus == ai.antigem.data.remote.SystemStatus.OFFLINE && !isInitialGracePeriod
+            val isServerStopped = sysStatus == ai.antigem.data.remote.SystemStatus.OFFLINE &&
+                !remoteDisconnected && !isInitialGracePeriod
             val needsSkippedBootstrap = sysStatus == ai.antigem.data.remote.SystemStatus.OFFLINE &&
                 FirstSetup.linux == FirstSetup.Linux.SKIPPED && !AuthPreferences.isRemoteEndpoint() &&
                 remember(context, isLocalToolsInstalled, showLocalToolsInstallDialog) {
@@ -2839,7 +2851,19 @@ fun ChatScreen(
                 feedNotReady
             Log.d("CHAT_OPEN_DEBUG", "🖥️ [ChatScreen Render] convId=${currentConv?.id}, title='${currentConv?.title}', isLoading=$isLoadingConversation, isExisting=$isExistingChat, msgCount=${messages.size}, error=$conversationError, isServerStopped=$isServerStopped")
 
-            if (isAgyChat && (needsSkippedBootstrap || isServerStopped) && messages.isEmpty()) {
+            if (isAgyChat && remoteDisconnected && messages.isEmpty()) {
+                Column(
+                    modifier = edges.emptyPageModifier().verticalScroll(emptyScrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        if (reconnectGrace) L.chat.screen.reconnectingToAntigravity else L.chat.screen.antigravityDisconnected,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    TextButton(onClick = { viewModel.retryConnections() }) { Text(L.common.retry) }
+                }
+            } else if (isAgyChat && (needsSkippedBootstrap || isServerStopped) && messages.isEmpty()) {
                 BoxWithConstraints(
                     modifier = edges.emptyPageModifier()
                 ) {
@@ -4016,6 +4040,7 @@ fun ChatScreen(
 
     if (isSharedConversationLoading) {
         SharedChatLoadingDialog(
+            bytes = viewModel.sharedBytes.collectAsState().value,
             onCancel = { viewModel.cancelSharedConversationLoading() }
         )
     }

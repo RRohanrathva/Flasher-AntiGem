@@ -4,7 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,11 +12,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import ai.antigem.domain.model.ChatMessage
+import ai.antigem.domain.model.MessageRole
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,11 +33,71 @@ import androidx.compose.ui.window.DialogProperties
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.i18n.L
 
+private sealed interface PreviewRow {
+    class Bubble(val message: ChatMessage) : PreviewRow
+    class Block(val block: MarkdownBlock) : PreviewRow
+    class Plain(val text: String) : PreviewRow
+    class Footer(val message: ChatMessage) : PreviewRow
+}
+
+private class PreviewPage(val count: Int, val rows: List<PreviewRow>)
+
+private suspend fun SharedConversationData.renderPage(index: Int): PreviewPage {
+    val messages = withContext(Dispatchers.IO) { readPage(index) }
+    return withContext(Dispatchers.Default) {
+        val rows = mutableListOf<PreviewRow>()
+        for (message in messages) {
+            currentCoroutineContext().ensureActive()
+            val text = message.content
+            val bubble = message.role == MessageRole.USER || message.role == MessageRole.SUMMARY
+            if (!bubble) {
+                message.thoughtText?.takeIf { it.isNotEmpty() }?.let {
+                    rows.add(PreviewRow.Block(MarkdownBlock.AgentThought(it, message.thoughtDurationMs)))
+                }
+            }
+            // One giant line, log or table can exceed Compose's layout limits even in a lazy list.
+            // Preserve all text and the original reply copy action without building a huge Markdown tree.
+            if (text.length > 64 * 1024 || text.count { it == '\n' } > 1000) {
+                var start = 0
+                while (start < text.length) {
+                    var end = minOf(text.length, start + 2048)
+                    if (end < text.length && text[end - 1].isHighSurrogate()) end--
+                    rows.add(PreviewRow.Plain(text.substring(start, end)))
+                    start = end
+                }
+                for (tool in message.toolCalls) rows.add(PreviewRow.Block(MarkdownBlock.AgentTool(tool)))
+            } else if (bubble) {
+                rows.add(PreviewRow.Bubble(message))
+            } else {
+                for (block in parseMarkdownBlocks(text, message.toolCalls)) rows.add(PreviewRow.Block(block))
+            }
+            if (!bubble && text.isNotBlank()) rows.add(PreviewRow.Footer(message))
+        }
+        PreviewPage(messages.size, rows)
+    }
+}
+
 @Composable
 fun SharedChatViewerModal(
     data: SharedConversationData,
     onDismiss: () -> Unit
 ) {
+    var page by remember(data) { mutableIntStateOf(0) }
+    var rendered by remember(data, page) { mutableStateOf<PreviewPage?>(null) }
+    var failed by remember(data, page) { mutableStateOf(false) }
+    val oversized = data.oversized(page)
+    LaunchedEffect(data, page) {
+        if (oversized) return@LaunchedEffect
+        try {
+            rendered = data.renderPage(page)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SharedChatViewer", "Could not read preview page", e)
+            failed = true
+        }
+    }
+    val content = rendered
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -89,7 +156,11 @@ fun SharedChatViewerModal(
                             }
 
                             Text(
-                                text = L.components.sharedChatViewerModal.messagescountMessagesAntigemShared(data.messages.size),
+                                text = when {
+                                    data.pageCount > 1 -> "${page + 1} / ${data.pageCount}"
+                                    content == null -> if (failed || oversized) L.components.sharedChatViewerModal.readOnly else L.common.loading
+                                    else -> L.components.sharedChatViewerModal.messagescountMessagesAntigemShared(content.count)
+                                },
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -111,35 +182,47 @@ fun SharedChatViewerModal(
                     }
                 }
 
-                // Chat Messages Feed
-                val listState = rememberLazyListState()
-                if (data.messages.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = L.components.sharedChatViewerModal.noMessagesFoundInThisTrajectory,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp
-                        )
+                if (data.pageCount > 1) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) {
+                            Text(L.components.sharedChatViewerModal.previousPage)
+                        }
+                        TextButton(onClick = { page = (page + 1).coerceAtMost(data.pageCount - 1) }, enabled = page + 1 < data.pageCount) {
+                            Text(L.components.sharedChatViewerModal.nextPage)
+                        }
+                    }
+                }
+                if (content == null || content.rows.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        when {
+                            oversized -> Text(L.components.sharedChatViewerModal.oversizedRecord, Modifier.padding(horizontal = 20.dp))
+                            failed -> Text(L.chat.viewModel.failedToLoadSharedChatFile)
+                            content == null -> CircularProgressIndicator()
+                            else -> Text(L.components.sharedChatViewerModal.noMessagesFoundInThisTrajectory)
+                        }
                     }
                 } else {
                     LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                        state = rememberLazyListState(),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 12.dp)
                     ) {
-                        items(data.messages, key = { it.id }) { msg ->
-                            MessageBubble(
-                                message = msg,
-                                modelId = data.modelId,
-                                isDevModeEnabled = false
-                            )
+                        items(content.rows.size) { index ->
+                            val padding = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                            when (val row = content.rows[index]) {
+                                is PreviewRow.Bubble -> if (row.message.role == MessageRole.USER) {
+                                    UserMessageBubble(message = row.message, canEdit = false, canRetry = false)
+                                } else MessageBubble(message = row.message)
+                                is PreviewRow.Footer -> AssistantMessageFooter(message = row.message, canRetry = false)
+                                is PreviewRow.Plain -> SelectionContainer { Text(row.text, modifier = padding) }
+                                is PreviewRow.Block -> {
+                                    val previous = content.rows.getOrNull(index - 1) as? PreviewRow.Block
+                                    val modifier = padding.padding(top = blockGap(previous?.block, row.block))
+                                    if (row.block.isSelectableText) {
+                                        SelectionContainer { MarkdownBlockView(row.block, modifier) }
+                                    } else MarkdownBlockView(row.block, modifier)
+                                }
+                            }
                         }
                     }
                 }
@@ -150,6 +233,7 @@ fun SharedChatViewerModal(
 
 @Composable
 fun SharedChatLoadingDialog(
+    bytes: Long = 0L,
     onCancel: () -> Unit = {}
 ) {
     Dialog(
@@ -210,6 +294,10 @@ fun SharedChatLoadingDialog(
                     lineHeight = 18.sp
                 )
 
+                if (bytes > 0) {
+                    Text(android.text.format.Formatter.formatShortFileSize(LocalContext.current, bytes),
+                        style = MaterialTheme.typography.labelMedium)
+                }
                 Spacer(modifier = Modifier.height(18.dp))
 
                 OutlinedButton(

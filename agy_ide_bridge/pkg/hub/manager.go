@@ -48,8 +48,7 @@ const (
 	agyInstallSettle        = 5 * time.Second
 )
 
-// An online hub counts as stopped once its port refused hubOfflineProbes checks in a row (one a second), not at the
-// first one: a busy phone (app launch) can miss one.
+// Require consecutive failures before withdrawing readiness. A busy host can miss a probe.
 const hubOfflineProbes = 3
 
 // HubManager supervises the background `agy --hub` process on port 1235.
@@ -479,6 +478,19 @@ func (m *HubManager) ownHubAliveLocked() bool {
 	}
 }
 
+// A failed readiness probe says nothing about whether our child exited. Keep
+// polling for readiness while the supervisor waits for the actual exit.
+func (m *HubManager) markUnreachableLocked(ownAlive bool) {
+	m.isRunning = ownAlive
+	m.csrfToken = ""
+	if ownAlive {
+		m.setStatusLocked(HubStatusStarting, "")
+	} else {
+		m.setStatusLocked(HubStatusStopped, "")
+	}
+	log.Printf("[Hub Monitor] AGY Hub port %s unreachable (status: %s)", m.HubPort, m.status)
+}
+
 // StartContinuousMonitor actively checks AGY Hub state in the background and broadcasts updates.
 // When online and CSRF token is present, it checks every 10 seconds; when offline, starting, or missing CSRF token, it checks every 1 second.
 // While agy is not installed it looks for agy every 5 seconds instead (and starts the hub when it appears), checking the
@@ -550,11 +562,7 @@ func (m *HubManager) StartContinuousMonitor() {
 						failedProbes++
 					case currentStatus == HubStatusOnline || currentStatus == HubStatusStarting:
 						failedProbes = 0
-						// a hub of ours that stopped answering still runs: Stop must still end it
-						m.isRunning = ownAlive
-						m.csrfToken = ""
-						m.setStatusLocked(HubStatusStopped, "")
-						log.Printf("\033[1;33m[Hub Monitor]\033[0m ⚠️ AGY Hub port %s became unreachable -> marked STOPPED", m.HubPort)
+						m.markUnreachableLocked(ownAlive)
 					default:
 						failedProbes = 0
 					}

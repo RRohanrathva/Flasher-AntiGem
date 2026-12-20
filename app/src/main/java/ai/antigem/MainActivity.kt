@@ -1336,6 +1336,8 @@ class MainActivity : ComponentActivity() {
         ai.antigem.data.voice.VoiceCallLauncher.requestStart()
     }
 
+    private var incomingFileJob: kotlinx.coroutines.Job? = null
+
     /**
      * Files opened with or shared to AntiGem. Shared conversations (.antigem) import directly; everything else (one file,
      * many files, or plain text / code) asks first: open in the code editor, preview, or save to a folder.
@@ -1358,44 +1360,49 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val items = uris.map { share.describe(this, it, intent.type) }
-        if (items.size == 1) {
-            val item = items.first()
-            val lower = item.name.lowercase()
-            if (lower.endsWith(".antigem")) {
-                chatViewModel.loadSharedConversationFromUri(this, item.uri!!, item.name)
-                return
+        incomingFileJob?.cancel()
+        incomingFileJob = lifecycleScope.launch {
+            val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                uris.map { share.describe(this@MainActivity, it, intent.type) }
             }
-            // a mini app package opened with / shared to "AntiGem" instead of "Mini app installer": install it
-            if (lower.endsWith(".agapp") || intent.type == ai.antigem.data.miniapps.MiniAppSigning.MIME) {
-                val install = Intent(this, ai.antigem.ui.miniapps.MiniAppInstallActivity::class.java).setAction(Intent.ACTION_VIEW)
-                    .setDataAndType(item.uri, ai.antigem.data.miniapps.MiniAppSigning.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                // a private uri got here only from AntiGem itself (checked above): the installer may open it too
-                if (ai.antigem.data.files.IncomingUriGuard.isAntiGemPrivate(this, item.uri!!)) ai.antigem.data.files.IncomingUriGuard.signOwn(this, install)
-                startActivity(install)
-                return
-            }
-            // exported trajectories can arrive without the .antigem name: peek at the header
-            val kind = item.kind
-            if (kind == ai.antigem.data.files.FileKind.DATA || kind == ai.antigem.data.files.FileKind.TEXT ||
-                kind == ai.antigem.data.files.FileKind.BINARY
-            ) {
-                val header = try {
-                    contentResolver.openInputStream(item.uri!!)?.bufferedReader(Charsets.UTF_8)?.use {
-                        val chars = CharArray(150)
-                        val read = it.read(chars, 0, 150)
-                        if (read > 0) String(chars, 0, read) else ""
-                    } ?: ""
-                } catch (_: Exception) {
-                    ""
+            if (items.size == 1) {
+                val item = items.first()
+                val lower = item.name.lowercase()
+                if (lower.endsWith(".antigem")) {
+                    chatViewModel.loadSharedConversationFromUri(this@MainActivity, item.uri!!, item.name)
+                    return@launch
                 }
-                if (header.contains("\"antigem_trajectory\"")) {
-                    chatViewModel.loadSharedConversationFromUri(this, item.uri!!, item.name)
-                    return
+                // a mini app package opened with / shared to "AntiGem" instead of "Mini app installer": install it
+                if (lower.endsWith(".agapp") || intent.type == ai.antigem.data.miniapps.MiniAppSigning.MIME) {
+                    val install = Intent(this@MainActivity, ai.antigem.ui.miniapps.MiniAppInstallActivity::class.java).setAction(Intent.ACTION_VIEW)
+                        .setDataAndType(item.uri, ai.antigem.data.miniapps.MiniAppSigning.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    // a private uri got here only from AntiGem itself (checked above): the installer may open it too
+                    if (ai.antigem.data.files.IncomingUriGuard.isAntiGemPrivate(this@MainActivity, item.uri!!)) ai.antigem.data.files.IncomingUriGuard.signOwn(this@MainActivity, install)
+                    startActivity(install)
+                    return@launch
+                }
+                // exported trajectories can arrive without the .antigem name: peek at the header
+                val kind = item.kind
+                if (kind == ai.antigem.data.files.FileKind.DATA || kind == ai.antigem.data.files.FileKind.TEXT ||
+                    kind == ai.antigem.data.files.FileKind.BINARY
+                ) {
+                    val header = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.openInputStream(item.uri!!)?.bufferedReader(Charsets.UTF_8)?.use {
+                                val chars = CharArray(150)
+                                val read = it.read(chars, 0, chars.size)
+                                if (read > 0) String(chars, 0, read) else ""
+                            }.orEmpty()
+                        }.getOrDefault("")
+                    }
+                    if (header.contains("\"antigem_trajectory\"")) {
+                        chatViewModel.loadSharedConversationFromUri(this@MainActivity, item.uri!!, item.name)
+                        return@launch
+                    }
                 }
             }
+            share.offer(items)
         }
-        share.offer(items)
     }
 
     /** "Open in code editor" from the share dialog. */

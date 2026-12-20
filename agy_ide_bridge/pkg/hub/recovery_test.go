@@ -66,3 +66,21 @@ func TestForegroundRecoveryRequiresExitedManagedChild(t *testing.T) {
 		}
 	}
 }
+
+func TestUnreachableManagedHubWaitsForExit(t *testing.T) {
+	m := NewHubManager("1235", "", "", "", "")
+	m.cmd = &exec.Cmd{}
+	m.processDone = make(chan struct{})
+	m.status = HubStatusOnline
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.markUnreachableLocked(m.ownHubAliveLocked())
+	if !m.isRunning || m.status != HubStatusStarting {
+		t.Fatalf("live but unreachable hub: running=%v status=%s", m.isRunning, m.status)
+	}
+	close(m.processDone)
+	m.markUnreachableLocked(m.ownHubAliveLocked())
+	if m.isRunning || m.status != HubStatusStopped {
+		t.Fatalf("exited hub: running=%v status=%s", m.isRunning, m.status)
+	}
+}

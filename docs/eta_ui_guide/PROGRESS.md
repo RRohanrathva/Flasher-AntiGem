@@ -34,6 +34,12 @@
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
+### 2026-12-20 · Shared chat previews and remote reconnects
+
+Compared [Eta’s ChatHistoryPaging.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/ChatHistoryPaging.kt) and AgentChatBody.kt (GPLv3) with [Phase 4](04-messages.md). AntiGem keeps the read-only dialog and uses explicit page controls for a disk-backed JSONL file. Each page prepares its Markdown off the UI thread and displays lazy blocks with the existing gaps and reply actions. Very long messages use selectable text chunks. An entry over 8 MiB has its own warning page. The normal chat keeps automatic history paging.
+
+A disconnected remote monitor shows reconnecting, then offers retry while monitoring continues. A reported stop retains the existing stopped screen. Source tests added. Compilation, tests and phone review remain pending. Review cancellation and replacement, large archives, paging in both directions and switching to an uncached chat during a large server upload.
+
 ### 2026-12-20 · Pill tap actions and Settings
 
 Navigation pills opens with Tap action & overview, Main pill & icons, Pages & order, and Position & lock. The Current setup diagram pairs each active pill with the page icons or overview it opens. One radio group replaces the overview switch and access menu. The three saved values keep their meanings. In two-pill mode the position trial can show either control. Dragging inside the trial stays local.

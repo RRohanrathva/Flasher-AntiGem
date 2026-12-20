@@ -100,7 +100,9 @@ fun agyStatusEntry(
     notInstalled: Boolean = false,
     onInstall: () -> Unit = {},
     customProvider: Boolean = false,
-    onProvider: () -> Unit = {}
+    onProvider: () -> Unit = {},
+    remoteDisconnected: Boolean = false,
+    reconnectGrace: Boolean = false
 ): AgentStatusEntry {
     val status = state.status
     fun entry(label: String, color: Color = status.dotColor, detail: String? = null, action: AgentStatusAction? = null, pending: Boolean = false) =
@@ -114,6 +116,12 @@ fun agyStatusEntry(
         customProvider && (status == SystemStatus.UNAUTHENTICATED || status == SystemStatus.ERROR) ->
             entry(L.agents.agentStatusUi.error, detail = L.agyProvider.failed, action = AgentStatusAction(L.agyProvider.title, onProvider))
         !customProvider && isAuthBusy -> entry(L.agents.agentStatusUi.signingIn, SystemStatus.ACQUIRING_CSRF.dotColor, L.agents.agentStatusUi.finishSigningInWithGoogleIn, AgentStatusAction(L.common.check, onCheckAuth), pending = true)
+        remoteDisconnected -> entry(
+            L.agents.agentStatusUi.offline,
+            detail = if (reconnectGrace) L.chat.screen.reconnectingToAntigravity else L.chat.screen.antigravityDisconnected,
+            action = if (reconnectGrace) AgentStatusAction(L.common.retry, onRetry)
+                else AgentStatusAction(L.common.start, onRestartServer)
+        )
         status == SystemStatus.OFFLINE && inStartupGrace -> entry(L.common.starting, SystemStatus.STARTING.dotColor, L.agents.agentStatusUi.startingTheLocalServer, pending = true)
         status == SystemStatus.OFFLINE && state is SystemConnectionState.Connected -> entry(
             L.agents.agentStatusUi.offline,
