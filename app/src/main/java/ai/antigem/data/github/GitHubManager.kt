@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import ai.antigem.data.local.LocalCommandResult
 import ai.antigem.data.local.LocalEnvironmentManager
+import ai.antigem.data.local.chroot.ChrootInstall
+import ai.antigem.data.local.chroot.ChrootSetup
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.RemoteServerManager
 import com.jcraft.jsch.ChannelExec
@@ -25,9 +27,9 @@ import java.io.File
 import ai.antigem.i18n.L
 
 /**
- * GitHub through the GitHub CLI (`gh`) of the terminal, or of the server in server mode: installs it (with pkg),
- * signs in with the browser (device code) or a token, makes git use those credentials (`gh auth setup-git`),
- * and lists the account's repositories.
+ * GitHub through the GitHub CLI (`gh`) of the terminal, the Ubuntu chroot, or the server in server mode: installs it
+ * (with pkg in Termux), signs in with the browser (device code) or a token, makes git use those credentials
+ * (`gh auth setup-git`), and lists the account's repositories.
  */
 object GitHubManager {
     private const val TAG = "GitHubManager"
@@ -123,8 +125,8 @@ object GitHubManager {
     private var installJob: Job? = null
     private var loginJob: Job? = null
     private var reposJob: Job? = null
-    /** Server mode or not when [state] was last filled: switching modes makes it stale. */
-    private var stateRemote: Boolean? = null
+    /** Which runtime [state] was last filled for: switching runtimes makes it stale. */
+    private var stateRuntime: String? = null
 
     fun init(context: Context) {
         if (::appContext.isInitialized) return
@@ -133,6 +135,17 @@ object GitHubManager {
 
     /** In server mode GitHub means the SERVER's gh and git: everything runs there, over the app's SSH connection. */
     val remote: Boolean get() = AuthPreferences.currentRemoteMode
+
+    /** When Ubuntu chroot is this phone's runtime (not server mode), commands run inside the chroot as its user. */
+    val chroot: Boolean get() = !remote && ChrootSetup.install() != null
+
+    /** Only Termux offers one-tap `pkg install`; in chroot and server mode the user installs `gh` themselves. */
+    val manualInstall: Boolean get() = remote || chroot
+
+    private fun runtimeKey(): String = when {
+        remote -> "remote"
+        else -> ChrootSetup.install()?.let { "chroot:${it.path}:${it.user}" } ?: "termux"
+    }
 
     fun clearMessage() = _state.update { it.copy(message = null, isError = false) }
 
@@ -156,6 +169,7 @@ object GitHubManager {
         onLine: ((String) -> Unit)? = null
     ): LocalCommandResult {
         if (remote) return serverShell(command, timeoutSeconds, stdin, onLine)
+        ChrootSetup.install()?.let { return chrootShell(it, command, timeoutSeconds, stdin, onLine) }
         // Local commands take no stdin: [stdin] goes through a private temp file instead of the command line
         var stdinFile: File? = null
         val redirect = if (stdin != null) {
@@ -242,6 +256,34 @@ object GitHubManager {
         }
     }
 
+    /** Runs [command] as the Ubuntu chroot's user, with streaming output and optional stdin. */
+    private suspend fun chrootShell(
+        install: ChrootInstall,
+        command: String,
+        timeoutSeconds: Long,
+        stdin: String?,
+        onLine: ((String) -> Unit)?
+    ): LocalCommandResult {
+        val started = System.currentTimeMillis()
+        val env = ghEnv.entries.joinToString(" ") { "${it.key}=${q(it.value)}" }
+        val script = "export $env PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:\$PATH\"; $command"
+        val r = ChrootSetup.asUser(
+            appContext, install, "sh -c ${q(script)}",
+            stdin = stdin?.toByteArray(Charsets.UTF_8),
+            timeoutMs = timeoutSeconds * 1000L,
+            onLine = onLine
+        )
+        val combined = buildString {
+            if (r.out.isNotEmpty()) append(r.out.joinToString("\n"))
+            if (r.err.isNotBlank()) {
+                if (isNotEmpty()) append('\n')
+                append(r.err)
+            }
+        }.trim()
+        val exit = if (r.exitCode == -2) 124 else r.exitCode
+        return LocalCommandResult(exit, combined, System.currentTimeMillis() - started)
+    }
+
     private fun q(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
     // ---------------- status ----------------
@@ -252,19 +294,19 @@ object GitHubManager {
         try { refreshNow() } finally { _state.update { it.copy(refreshing = false) } }
     }
 
-    /** Refreshes once, or again after switching between this phone and server mode. */
+    /** Refreshes once, or again after switching between Termux, Ubuntu chroot and server mode. */
     fun refreshIfStale() {
-        if (_state.value.ghInstalled == null || stateRemote != remote) refresh(quiet = true)
+        if (_state.value.ghInstalled == null || stateRuntime != runtimeKey()) refresh(quiet = true)
     }
 
     /** Returns what was set up by itself on the way (see [ensureGitReady]), for messages. */
     private suspend fun refreshNow(): List<String> {
-        val mode = remote
-        if (stateRemote != null && stateRemote != mode) {
-            // another machine: drop what was known about the old one
+        val runtime = runtimeKey()
+        if (stateRuntime != null && stateRuntime != runtime) {
+            // another runtime: drop what was known about the old one
             _state.update { State(login = it.login) }
         }
-        stateRemote = mode
+        stateRuntime = runtime
         val script = """
             if command -v git >/dev/null 2>&1; then echo "@@GIT 1"; else echo "@@GIT 0"; fi
             echo "@@GITNAME ${'$'}(git config --global user.name 2>/dev/null)"
@@ -383,9 +425,9 @@ object GitHubManager {
 
     // ---------------- install ----------------
 
-    /** Installs gh with pkg in this phone's terminal. In server mode the user installs it on the server themselves. */
+    /** Installs gh with pkg in Termux. In Ubuntu chroot and server mode the user installs it themselves. */
     fun installGh() {
-        if (installJob?.isActive == true || remote) return
+        if (installJob?.isActive == true || manualInstall) return
         installJob = scope.launch {
             _state.update { it.copy(installing = true, installLog = emptyList(), installError = null) }
             // Stale package lists point at files the mirror no longer has (404), so refresh them first

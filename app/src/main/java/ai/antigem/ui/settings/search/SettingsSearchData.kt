@@ -82,6 +82,7 @@ internal object SettingsSearchData {
                 SettingsSection.PLUGIN_REPOSITORIES -> "github plugin store sdk"
                 SettingsSection.CHAT_JUMP -> "jump to bottom button"
                 SettingsSection.STEM_BUNDLE -> "download remove cache libraries"
+                SettingsSection.GITLAB -> "glab gitlab git clone repo self hosted"
                 else -> ""
             }
             val jarvis = if (s == SettingsSection.LANGUAGE) "app_language" else null

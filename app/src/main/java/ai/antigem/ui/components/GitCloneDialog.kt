@@ -87,13 +87,23 @@ internal fun CloneEditorDialog(
         result = null
         onCloned(resultToOpen)
     }
-    // Signed in to GitHub (Settings → GitHub): private repositories clone too, and can be picked from a list
+    // Signed in to GitHub or GitLab (Settings → Connections): private repositories clone too, and can be picked from a list
     val github by ai.antigem.data.github.GitHubManager.state.collectAsState()
+    val gitlab by ai.antigem.data.gitlab.GitLabManager.state.collectAsState()
     val githubSignedIn = github.signedIn
+    val gitlabSignedIn = gitlab.signedIn
+    val anySignedIn = githubSignedIn || gitlabSignedIn
     var showRepoPicker by remember { mutableStateOf(false) }
+    var pickerSource by remember { mutableStateOf(CloneRepoSource.GITHUB) }
     LaunchedEffect(Unit) {
         ai.antigem.data.github.GitHubManager.init(context)
         ai.antigem.data.github.GitHubManager.refreshIfStale()
+        ai.antigem.data.gitlab.GitLabManager.init(context)
+        ai.antigem.data.gitlab.GitLabManager.refreshIfStale()
+    }
+    LaunchedEffect(githubSignedIn, gitlabSignedIn) {
+        if (!githubSignedIn && gitlabSignedIn) pickerSource = CloneRepoSource.GITLAB
+        else if (githubSignedIn && !gitlabSignedIn) pickerSource = CloneRepoSource.GITHUB
     }
     val listState = rememberLazyListState()
 
@@ -223,8 +233,12 @@ internal fun CloneEditorDialog(
                             )
                             Text(
                                 text = when {
-                                    !started -> if (githubSignedIn) L.components.gitClone.publicAndYourGithubRepositoriesCloned
-                                        else L.components.gitClone.publicRepositoriesOnlyClonedIntoYour
+                                    !started -> when {
+                                        githubSignedIn && gitlabSignedIn -> L.components.gitClone.publicAndYourGitRepositoriesCloned
+                                        githubSignedIn -> L.components.gitClone.publicAndYourGithubRepositoriesCloned
+                                        gitlabSignedIn -> L.components.gitClone.publicAndYourGitlabRepositoriesCloned
+                                        else -> L.components.gitClone.publicRepositoriesOnlyClonedIntoYour
+                                    }
                                     isRunning -> L.components.gitClone.cloning
                                     exitCode == 0 -> L.components.gitClone.clonedInValueSOpeningProject((durationMs / 1000.0))
                                     else -> L.components.gitClone.cloneFailedExitExitcode(exitCode)
@@ -253,25 +267,70 @@ internal fun CloneEditorDialog(
                         value = repoUrl,
                         onValueChange = { repoUrl = it },
                         label = { Text(L.components.gitClone.repositoryUrl) },
-                        placeholder = { Text("https://github.com/owner/repo") },
+                        placeholder = {
+                            Text(if (!githubSignedIn && gitlabSignedIn) "https://${gitlab.host}/group/project" else "https://github.com/owner/repo")
+                        },
                         singleLine = true,
                         isError = trimmedUrl.isNotEmpty() && !urlValid,
                         supportingText = if (trimmedUrl.isNotEmpty() && !urlValid) {
-                            { Text(if (githubSignedIn) L.settings.connections.cloneHint else L.settings.connections.publicHint) }
+                            { Text(if (anySignedIn) L.settings.connections.cloneHint else L.settings.connections.publicHint) }
                         } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (githubSignedIn) {
+                    if (anySignedIn) {
+                        val activeSource = when {
+                            githubSignedIn && gitlabSignedIn -> pickerSource
+                            gitlabSignedIn -> CloneRepoSource.GITLAB
+                            else -> CloneRepoSource.GITHUB
+                        }
+                        val toggleLabel = when {
+                            githubSignedIn && gitlabSignedIn -> if (showRepoPicker) L.components.gitClone.hideMyRepositories else L.components.gitClone.chooseFromMyRepositories
+                            gitlabSignedIn -> if (showRepoPicker) L.components.gitClone.hideMyGitlabRepositories else L.components.gitClone.chooseFromMyGitlabRepositories
+                            else -> if (showRepoPicker) L.components.gitClone.hideMyGithubRepositories else L.components.gitClone.chooseFromMyGithubRepositories
+                        }
                         TextButton(onClick = {
                             showRepoPicker = !showRepoPicker
-                            if (showRepoPicker && !github.reposLoaded) ai.antigem.data.github.GitHubManager.loadRepos()
+                            if (showRepoPicker) {
+                                if (activeSource == CloneRepoSource.GITHUB && !github.reposLoaded) ai.antigem.data.github.GitHubManager.loadRepos()
+                                if (activeSource == CloneRepoSource.GITLAB && !gitlab.reposLoaded) ai.antigem.data.gitlab.GitLabManager.loadRepos()
+                            }
                         }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text(if (showRepoPicker) L.components.gitClone.hideMyGithubRepositories else L.components.gitClone.chooseFromMyGithubRepositories, fontSize = 12.5.sp)
+                            Text(toggleLabel, fontSize = 12.5.sp)
                         }
                         if (showRepoPicker) {
-                            GitHubRepoPicker(github) { url ->
+                            if (githubSignedIn && gitlabSignedIn) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = activeSource == CloneRepoSource.GITHUB,
+                                        onClick = {
+                                            pickerSource = CloneRepoSource.GITHUB
+                                            if (!github.reposLoaded) ai.antigem.data.github.GitHubManager.loadRepos()
+                                        },
+                                        label = { Text(L.settings.shell.github) }
+                                    )
+                                    FilterChip(
+                                        selected = activeSource == CloneRepoSource.GITLAB,
+                                        onClick = {
+                                            pickerSource = CloneRepoSource.GITLAB
+                                            if (!gitlab.reposLoaded) ai.antigem.data.gitlab.GitLabManager.loadRepos()
+                                        },
+                                        label = { Text(L.settings.shell.gitlab) }
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            val items = remember(activeSource, github.repos, gitlab.repos) {
+                                if (activeSource == CloneRepoSource.GITLAB) {
+                                    gitlab.repos.map { CloneRepoItem(it.fullName, it.description, it.cloneUrl, it.isPrivate, it.isInternal) }
+                                } else {
+                                    github.repos.map { CloneRepoItem(it.fullName, it.description, it.cloneUrl, it.isPrivate) }
+                                }
+                            }
+                            val loading = if (activeSource == CloneRepoSource.GITLAB) gitlab.reposLoading else github.reposLoading
+                            val error = if (activeSource == CloneRepoSource.GITLAB) gitlab.reposError else github.reposError
+                            RemoteRepoPicker(items, loading, error) { url ->
                                 repoUrl = url
                                 showRepoPicker = false
                             }
@@ -389,13 +448,28 @@ internal fun CloneEditorDialog(
     }
 }
 
-/** The signed-in GitHub account's repositories (Settings → GitHub), searchable; picking one gives its clone URL. */
+private enum class CloneRepoSource { GITHUB, GITLAB }
+
+private data class CloneRepoItem(
+    val fullName: String,
+    val description: String?,
+    val cloneUrl: String,
+    val isPrivate: Boolean,
+    val isInternal: Boolean = false
+)
+
+/** Signed-in GitHub or GitLab repositories, searchable; picking one gives its clone URL. */
 @Composable
-private fun GitHubRepoPicker(github: ai.antigem.data.github.GitHubManager.State, onPick: (String) -> Unit) {
+private fun RemoteRepoPicker(
+    repos: List<CloneRepoItem>,
+    loading: Boolean,
+    error: String?,
+    onPick: (String) -> Unit
+) {
     var query by remember { mutableStateOf("") }
     val q = query.trim()
-    val matches = remember(github.repos, q) {
-        github.repos.filter { q.isEmpty() || it.fullName.contains(q, true) || it.description?.contains(q, true) == true }.take(100)
+    val matches = remember(repos, q) {
+        repos.filter { q.isEmpty() || it.fullName.contains(q, true) || it.description?.contains(q, true) == true }.take(100)
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
@@ -404,13 +478,13 @@ private fun GitHubRepoPicker(github: ai.antigem.data.github.GitHubManager.State,
             shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
         )
         when {
-            github.reposLoading && github.repos.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+            loading && repos.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(L.components.gitClone.loadingYourRepositories, fontSize = 12.sp)
             }
-            github.reposError != null && github.repos.isEmpty() ->
-                Text(github.reposError, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+            error != null && repos.isEmpty() ->
+                Text(error, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
             matches.isEmpty() -> Text(if (q.isEmpty()) L.components.gitClone.noRepositories else L.components.gitClone.noRepositoryMatchesQ(q), fontSize = 12.sp)
         }
         if (matches.isNotEmpty()) {
@@ -420,7 +494,7 @@ private fun GitHubRepoPicker(github: ai.antigem.data.github.GitHubManager.State,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
             ) {
                 LazyColumn {
-                    items(matches, key = { it.fullName }) { repo ->
+                    items(matches, key = { it.cloneUrl }) { repo ->
                         Column(
                             Modifier.fillMaxWidth()
                                 .clickable { onPick(repo.cloneUrl) }
@@ -432,6 +506,9 @@ private fun GitHubRepoPicker(github: ai.antigem.data.github.GitHubManager.State,
                                 if (repo.isPrivate) {
                                     Spacer(Modifier.width(6.dp))
                                     Text(L.common.private, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ai.antigem.theme.AppColors.warning)
+                                } else if (repo.isInternal) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(L.settings.gitLab.internalRepo, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
                             repo.description?.let {

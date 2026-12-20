@@ -101,7 +101,13 @@ internal fun GitHubScreen(section: SettingsSection, open: (SettingsSection) -> U
             }
         }
         when {
-            state.ghInstalled == null -> ConnectionCard { Hint(if (GitHubManager.remote) L.settings.gitHub.checkingTheServerForTheGithub else L.settings.gitHub.checkingTheTerminalForTheGithub) }
+            state.ghInstalled == null -> ConnectionCard {
+                Hint(when {
+                    GitHubManager.remote -> L.settings.gitHub.checkingTheServerForTheGithub
+                    GitHubManager.chroot -> L.settings.gitHub.checkingUbuntuForTheGithub
+                    else -> L.settings.gitHub.checkingTheTerminalForTheGithub
+                })
+            }
             state.ghInstalled == false || state.installing -> {
                 InstallCard(state, bg, border)
                 if (GitHubManager.remote) DirectoryLinks(SERVERS to Icons.Outlined.Dns, open = open)
@@ -158,7 +164,11 @@ private fun GitHubStatusCard(state: GitHubManager.State, cardBg: Color) {
                 val subtitle = when {
                     account != null -> "@${account.login}"
                     state.signedIn -> state.accountError ?: L.settings.gitHub.loadingAccount
-                    state.ghInstalled == false -> if (GitHubManager.remote) L.settings.gitHub.installGhOnTheServerTo else L.settings.gitHub.installItBelowToGetStarted
+                    state.ghInstalled == false -> when {
+                        GitHubManager.remote -> L.settings.gitHub.installGhOnTheServerTo
+                        GitHubManager.chroot -> L.settings.gitHub.installGhInUbuntuTo
+                        else -> L.settings.gitHub.installItBelowToGetStarted
+                    }
                     state.ghInstalled == true -> L.settings.gitHub.signInBelow
                     else -> L.common.checking
                 }
@@ -179,9 +189,12 @@ private fun InstallCard(state: GitHubManager.State, cardBg: Color, cardBorder: B
     val context = LocalContext.current
     SearchableSetting(SettingsSection.GITHUB, L.settings.gitHub.installGithubCli, keywords = "gh install package") {
         StepCard(1, L.settings.gitHub.installGithubCli, null, cardBg, cardBorder) {
-            if (GitHubManager.remote) {
-                Hint(L.settings.gitHub.theGithubCliGhIsntInstalled)
-                Mono("sudo apt install gh        # Debian / Ubuntu\nsudo dnf install gh        # Fedora\nbrew install gh            # macOS / Homebrew")
+            if (GitHubManager.manualInstall) {
+                Hint(if (GitHubManager.chroot) L.settings.gitHub.theGithubCliGhIsntInstalledUbuntu else L.settings.gitHub.theGithubCliGhIsntInstalled)
+                Mono(
+                    if (GitHubManager.chroot) "sudo apt update && sudo apt install gh"
+                    else "sudo apt install gh        # Debian / Ubuntu\nsudo dnf install gh        # Fedora\nbrew install gh            # macOS / Homebrew"
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { openUrl(context, GitHubManager.INSTALL_DOCS_URL) }) { Text(L.settings.gitHub.installGuide) }
                     Button(onClick = { GitHubManager.refresh() }) { Text(L.common.refresh) }
@@ -329,7 +342,11 @@ private fun AccountCard(state: GitHubManager.State, cardBg: Color) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text(L.settings.connections.signOut(runtimeName())) },
-            text = { Text(L.settings.gitHub.ghForgetsThisLoginSoGit((if (GitHubManager.remote) L.settings.gitHub.onTheServer else L.settings.gitHub.inTheTerminal))) },
+            text = { Text(L.settings.gitHub.ghForgetsThisLoginSoGit(when {
+                GitHubManager.remote -> L.settings.gitHub.onTheServer
+                GitHubManager.chroot -> L.settings.gitHub.inUbuntu
+                else -> L.settings.gitHub.inTheTerminal
+            })) },
             confirmButton = { TextButton(onClick = { confirmLogout = false; GitHubManager.logout() }) { Text(L.common.signOut, color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text(L.common.cancel) } }
         )
@@ -357,8 +374,11 @@ private fun GitSetupCard(state: GitHubManager.State, cardBg: Color) {
             Text(L.settings.gitHub.git, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
             ai.antigem.ui.settings.search.searchDependency(!state.gitInstalled, "settings.gitHub.git", L.settings.gitHub.git) { true }
             if (!state.gitInstalled) {
-                Text(if (GitHubManager.remote) L.settings.connections.serverGit else L.settings.connections.gitMissing,
-                    fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
+                Text(when {
+                    GitHubManager.remote -> L.settings.connections.serverGit
+                    GitHubManager.chroot -> L.settings.connections.chrootGit
+                    else -> L.settings.connections.gitMissing
+                }, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
                 return@Column
             }
             CheckRow(L.settings.connections.helper, state.gitCredentialHelper)

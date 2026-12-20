@@ -216,6 +216,12 @@ internal fun ChatSettingsContent(
                     vm.onProjectChanged(project.path)
                     nav.done()
                 }
+                GITLAB, GITLAB_ACCOUNT, GITLAB_IDENTITY, GITLAB_REPOS -> GitLabScreen(section, nav::open) { project ->
+                    if (nav.visit.id != visit.id || nav.searchOpen) return@GitLabScreen
+                    IdeDaemonManager.setActiveProject(project)
+                    vm.onProjectChanged(project.path)
+                    nav.done()
+                }
                 ADB_CONNECT -> AdbConnectScreen(bg, border)
                 ANDROID_AUTOMATION -> AndroidAutomationScreen(bg, border, adb) { SetupAgents(access, nav::open) }
                 NETWORK_INTERCEPTOR -> NetcapSettingsScreen(bg, border)
@@ -282,7 +288,7 @@ private fun SettingsDestination(
         LocalToolSetup provides openSetup
     ) {
         when (target) {
-            SERVER_ADDRESSES, SERVER_SSH, SERVER_CONTROL, SERVER_FORWARDS, SERVER_SECURITY, SERVER_PATHS, UBUNTU_SESSION, UBUNTU_STORAGE, UBUNTU_NETWORK, UBUNTU_PACKAGES, UBUNTU_BACKUP, UBUNTU_MAINTENANCE, GITHUB_ACCOUNT, GITHUB_IDENTITY, GITHUB_REPOS, APP_RESET, CONNECT_PC, UBUNTU_CHROOT, GITHUB,
+            SERVER_ADDRESSES, SERVER_SSH, SERVER_CONTROL, SERVER_FORWARDS, SERVER_SECURITY, SERVER_PATHS, UBUNTU_SESSION, UBUNTU_STORAGE, UBUNTU_NETWORK, UBUNTU_PACKAGES, UBUNTU_BACKUP, UBUNTU_MAINTENANCE, GITHUB_ACCOUNT, GITHUB_IDENTITY, GITHUB_REPOS, GITLAB_ACCOUNT, GITLAB_IDENTITY, GITLAB_REPOS, APP_RESET, CONNECT_PC, UBUNTU_CHROOT, GITHUB, GITLAB,
             TERMUX_ONLY, MAIN, AGENTS, CONNECTIONS, DEVICE_TOOLS, EXTENSIONS, AGENT_TOOLS, DATA_RECOVERY, ABOUT_HELP, NOTIFICATIONS,
             MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP,
             PILL_HANDLE, PILL_PAGES, PILL_OVERVIEW, PILL_POSITION,

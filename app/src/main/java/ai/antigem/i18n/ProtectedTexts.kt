@@ -282,6 +282,7 @@ object ProtectedTexts {
         "settings.connections.localSwitch",
         "settings.connections.usePc",
         "settings.connections.signOut",
+        "settings.connections.gitlabSignOut",
         "settings.connections.reviewUbuntu",
         "settings.connections.startUbuntu",
         "settings.connections.installOnly",

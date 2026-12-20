@@ -78,6 +78,9 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     GITHUB_ACCOUNT({ L.settings.connections.account }, { L.settings.connections.accountInfo }),
     GITHUB_IDENTITY({ L.settings.connections.identity }, { L.settings.connections.identityInfo }),
     GITHUB_REPOS({ L.settings.connections.repos }, { L.settings.connections.repoInfo }),
+    GITLAB_ACCOUNT({ L.settings.connections.gitlabAccount }, { L.settings.connections.gitlabAccountInfo }),
+    GITLAB_IDENTITY({ L.settings.connections.identity }, { L.settings.connections.identityInfo }),
+    GITLAB_REPOS({ L.settings.connections.repos }, { L.settings.connections.repoInfo }),
     APP_RESET({ L.settings.connections.reset }, { L.settings.connections.resetInfo }),
     CONNECT_PC({ L.settings.dialog.connectToPc }, { L.settings.dialog.useTheAgentsOnYourPc }),
     AGENT_TOOLS({ L.settings.extensions.agentTools }, { L.settings.extensions.agentHint }),
@@ -180,6 +183,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     DIAGNOSTICS({ L.settings.dialog.diagnosticsPerformance }, { L.settings.dialog.liveNetworkConnectionsActiveStreams }),
     UTILITIES({ L.settings.dialog.utilities }, { L.settings.dialog.handyDeviceTools }),
     GITHUB({ L.settings.shell.github }, { L.settings.dialog.signInWithTheGithubCli }),
+    GITLAB({ L.settings.shell.gitlab }, { L.settings.dialog.signInWithTheGitlabCli }),
     ADB_CONNECT({ L.settings.setup.access }, { L.settings.setup.accessHint }),
     ANDROID_AUTOMATION({ L.settings.dialog.androidAutomation }, { L.settings.dialog.letAiAgentsSeeAndControl }),
     NETWORK_INTERCEPTOR({ L.settings.dialog.networkInterceptor }, { L.settings.dialog.networkInterceptorSubtitle }),
@@ -254,7 +258,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         STEM_BUNDLE, STEM_INSTRUCTIONS -> STEM_RENDERING
         MESSAGE_QUEUE, STEM_RENDERING, FLOATING_PILLS -> CHAT_NAVIGATION
         ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, LOCAL, AGENT_SELECTION -> AGENTS
-        SERVERS, CONNECT_PC, GITHUB -> CONNECTIONS
+        SERVERS, CONNECT_PC, GITHUB, GITLAB -> CONNECTIONS
         ADB_CONNECT, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, REA, ANDROID_DEV -> DEVICE_TOOLS
         WEBVIEW_EXTENSIONS, SLASH_COMMANDS, AGENT_TOOLS -> EXTENSIONS
         PLUGIN_REPOSITORIES -> WEBVIEW_EXTENSIONS
@@ -278,6 +282,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         SERVER_ADDRESSES, SERVER_SSH, SERVER_CONTROL, SERVER_FORWARDS, SERVER_SECURITY, SERVER_PATHS, UBUNTU_CHROOT -> SERVERS
         UBUNTU_SESSION, UBUNTU_STORAGE, UBUNTU_NETWORK, UBUNTU_PACKAGES, UBUNTU_BACKUP, UBUNTU_MAINTENANCE -> UBUNTU_CHROOT
         GITHUB_ACCOUNT, GITHUB_IDENTITY, GITHUB_REPOS -> GITHUB
+        GITLAB_ACCOUNT, GITLAB_IDENTITY, GITLAB_REPOS -> GITLAB
         APP_RESET -> DATA_RECOVERY
         GLOBAL_CONTEXT, AGENT_MEMORY, EGM -> AGENTS
         MEMORY_LIST, AGENT_HISTORY -> AGENT_MEMORY
@@ -292,11 +297,11 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
 }
 
 /**
- * Pages that run the Termux environment's own tools (Termux:API, backups, the GitHub CLI). REA, Android development
- * and the X11 desktop work in the Ubuntu chroot too (they install into it), so they are not here.
+ * Pages that run the Termux environment's own tools (Termux:API, backups). GitHub, GitLab, REA, Android development
+ * and the X11 desktop work in the Ubuntu chroot too, so they are not here.
  */
 private val termuxOnlySections = setOf(
-    SettingsSection.TERMUX_SUPPORT, SettingsSection.TERMUX_API, SettingsSection.BACKUPS, SettingsSection.GITHUB, SettingsSection.GITHUB_ACCOUNT, SettingsSection.GITHUB_IDENTITY, SettingsSection.GITHUB_REPOS
+    SettingsSection.TERMUX_SUPPORT, SettingsSection.TERMUX_API, SettingsSection.BACKUPS
 )
 
 /** The Ubuntu chroot is this phone's runtime (not server mode): Termux-only pages show a notice instead. */

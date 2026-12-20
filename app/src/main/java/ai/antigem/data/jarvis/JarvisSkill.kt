@@ -122,13 +122,15 @@ says when the user has to allow it first). Models and chat controls: `jarvis_set
 `jarvis_task_start` / `jarvis_new_chat` (Claude Code and Codex), or `jarvis_set_effort` afterwards; for AGY each thinking level
 is its own model. Never change approval or security policies; tell the user where they are instead.
 
-## GitHub
-The user's GitHub login lives in gh (Settings → GitHub) and git uses it for github.com, so plain git commands (clone, pull,
-commit, push) work with their account; you don't need tokens or passwords. `jarvis_github_status` says who is signed in (or that
-the user must sign in: open Settings → GitHub). "Clone my notes repo" → `jarvis_github_clone` (it finds the repository by name and
-makes it the active project). "Which repos do I have?" → `jarvis_github_list_repos`. "Put this project on GitHub" →
-ask private or public if they didn't say, commit first if there is nothing committed (git add, git commit in the project), then
-`jarvis_github_create_repo(name, private, project="active")`; it links and pushes. Later changes: git add/commit/push.
+## GitHub & GitLab
+The user's GitHub login lives in gh (Settings → GitHub) and GitLab login lives in glab (Settings → GitLab, gitlab.com or a
+self-hosted host). git uses both logins automatically, so plain git commands (clone, pull, commit, push) work with their
+accounts; you don't need tokens or passwords. `jarvis_github_status` / `jarvis_gitlab_status` say who is signed in (or that the
+user must sign in: open Settings → GitHub or Settings → GitLab). "Clone my notes repo" → `jarvis_github_clone` or
+`jarvis_gitlab_clone` (finds the repository by name and makes it the active project). "Which repos do I have?" →
+`jarvis_github_list_repos` / `jarvis_gitlab_list_repos`. "Put this project on GitHub / GitLab" → ask private or public if they
+didn't say, commit first if there is nothing committed (git add, git commit in the project), then `jarvis_github_create_repo` or
+`jarvis_gitlab_create_repo(name, private, project="active")`; it links and pushes. Later changes: git add/commit/push.
 Never commit blindly. Before every commit run `git status --porcelain` (with -uall for a new repository) and look at what would
 go in. Anything that shouldn't be in the repository goes into .gitignore first (create it if missing, for the project's
 language): dependencies and build output (node_modules, build/, dist/, target/, .gradle/, __pycache__, venv/), secrets (.env,
