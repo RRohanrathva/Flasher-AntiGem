@@ -173,8 +173,8 @@ object JarvisController {
 
     /** Backend of the Jarvis chat (Codex). It never changes the user's Codex defaults; Codex's questions are answered empty. */
     val jarvisCodex: ai.antigem.data.agent.codex.CodexChatBackend by lazy {
-        ai.antigem.data.agent.codex.CodexChatBackend(
-            app, scope, ChatSessionStore(), vm.codexPrefs, ai.antigem.data.agent.codex.CodexBridgeClient(),
+        ai.antigem.data.agent.codex.androidCodexBackend(
+            app, scope, ChatSessionStore(), vm.codexPrefs, ai.antigem.data.agent.codex.androidCodexBridgeClient(),
             rememberChoices = false,
             // Jarvis asks through jarvis_ask: Codex's own question would wait in a chat nobody looks at
             skipQuestions = true

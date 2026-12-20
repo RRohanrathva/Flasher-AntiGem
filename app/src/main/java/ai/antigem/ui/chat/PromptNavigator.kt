@@ -136,29 +136,12 @@ private class PromptRows {
     }
 }
 
-/** Where the top of the chat is among its prompts: the prompt being read ([current], 1-based, 0 = before the first). */
-@Immutable
-private data class PromptPosition(val current: Int, val total: Int, val previousRow: Int, val nextRow: Int)
-
-private fun positionOf(prompts: IntArray, topIndex: Int, topOffset: Int): PromptPosition {
-    val found = java.util.Arrays.binarySearch(prompts, topIndex)
-    // prompts at or above the top row
-    val atOrAbove = if (found >= 0) found + 1 else -(found + 1)
-    val previousRow = when {
-        // a prompt is the top row but scrolled partly away: "previous" brings back its start
-        found >= 0 && topOffset > 0 -> prompts[found]
-        found >= 0 -> if (found > 0) prompts[found - 1] else -1
-        else -> if (atOrAbove > 0) prompts[atOrAbove - 1] else -1
-    }
-    val nextRow = if (atOrAbove < prompts.size) prompts[atOrAbove] else -1
-    return PromptPosition(atOrAbove, prompts.size, previousRow, nextRow)
-}
+private fun positionOf(prompts: IntArray, topIndex: Int, topOffset: Int): PromptPosition =
+    promptRowPosition(prompts, topIndex, topOffset)
 
 /** One prompt in the prompt menu. */
 @Immutable
 private class PromptEntry(val key: String, val number: Int, val text: String, val time: String)
-
-private val WHITESPACE = Regex("\\s+")
 
 private fun entriesOf(rows: List<ChatFeedItem>): List<PromptEntry> {
     val now = System.currentTimeMillis()
@@ -167,8 +150,7 @@ private fun entriesOf(rows: List<ChatFeedItem>): List<PromptEntry> {
         if (r !is ChatFeedItem.User) continue
         val msg = r.message
         // only the start is shown: a long pasted prompt is never scanned whole
-        val text = msg.content.take(300).trim().replace(WHITESPACE, " ")
-            .ifEmpty { if (msg.attachments.isNotEmpty()) "📎 " + L.chat.promptNav.attachmentOnly else "" }
+        val text = promptPreviewText(msg.content, msg.attachments.isNotEmpty(), L.chat.promptNav.attachmentOnly)
         val time = if (msg.createdAt > 0) {
             android.text.format.DateUtils.formatSameDayTime(msg.createdAt, now, java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).toString()
         } else ""

@@ -85,7 +85,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Codex: one `codex app-server` on the bridge for all its chats (OpenAI's Codex CLI, ChatGPT sign-in). */
     val codexPrefs = ai.antigem.data.agent.codex.CodexPreferences(application)
-    val codexBackend = ai.antigem.data.agent.codex.CodexChatBackend(application, viewModelScope, store, codexPrefs, toolPreviews = true)
+    val codexBackend = ai.antigem.data.agent.codex.androidCodexBackend(application, viewModelScope, store, codexPrefs, toolPreviews = true)
     /** Dictation for Codex chats: the phone's own speech recognizer, in the device's language (Codex has none of its own). */
     val codexVoice = ai.antigem.data.jarvis.AndroidSpeechTranscriber(application) { java.util.Locale.getDefault().toLanguageTag() }
 
@@ -97,9 +97,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val dshBackend = ai.antigem.data.agent.dsh.DshChatBackend(application, viewModelScope, store, dshPrefs, toolPreviews = true)
 
     /** Agent of the conversation on screen; chat actions go to that agent's backend. */
-    val activeAgent: StateFlow<AgentKind> = store.currentConversation
-        .map { it?.agent ?: AgentKind.AGY }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AgentKind.AGY)
+    val activeAgent: StateFlow<AgentKind> = store.activeAgent(viewModelScope, AgentKind.AGY)
 
     init {
         // chats opened before show their kept newest part at once while their agent loads them (see messages)
@@ -1176,9 +1174,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val showArchivedChats: StateFlow<Boolean> = _showArchivedChats.asStateFlow()
     fun setShowArchivedChats(on: Boolean) { _showArchivedChats.value = on }
     fun stopStreaming() {
-        val conv = store.currentConversation.value
-        if (conv != null) messageQueue.finished(conv.agent, conv.id, stopped = true, userStop = true)
-        backendOf(conv?.agent).stopStreaming()
+        store.stop(messageQueue, backendOf(store.currentConversation.value?.agent))
     }
 
     /** Messages sent while the agent was working, waiting to be delivered (queued-messages card). */
@@ -1363,19 +1359,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * Messages of the chat on screen, from the agent that owns it; while the agent loads a chat opened before, its kept
      * newest part (see [ChatTails]).
      */
-    /**
-     * What the chat screen shows, made in one step: its messages and whether it is still loading. Separately, the agent's
-     * "done loading" could reach the screen before its messages (two updates), and the chat flashed empty in between.
-     * (A plain class: every update is a new value, never compared message by message.)
-     */
-    class ScreenFeed(val messages: List<ChatMessage>, val loading: Boolean)
-
     val screenFeed: StateFlow<ScreenFeed> =
         combine(store.currentConversation, agentMessages, agentLoading, ChatTails.version) { conv, msgs, loading, _ ->
             val out = ChatTails.pick(conv?.id, conv?.agent, msgs.forConversation(conv?.id), loading)
             val shownLoading = loading || ChatTails.awaitingAgent(conv?.id)
-            ScreenFeed(out, shownLoading)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, ScreenFeed(agentMessages.value, agentLoading.value))
+            ScreenFeed(conv?.id, out, shownLoading)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, ScreenFeed(store.currentConversation.value?.id, agentMessages.value, agentLoading.value))
 
     /** Messages of the chat on screen (see [screenFeed]). */
     val messages: StateFlow<List<ChatMessage>> =
@@ -2283,12 +2272,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        store.onTurnEnded = { agent, id, failed, stopped ->
-            viewModelScope.launch { messageQueue.finished(agent, id, failed, stopped) }
-        }
-        store.onThreadMoved = { agent, from, to ->
-            viewModelScope.launch { messageQueue.rekey(agent, from, to) }
-        }
+        store.bindQueue(viewModelScope, messageQueue::finished, messageQueue::rekey)
         viewModelScope.launch {
             // State changes wake the queue. Only a backend terminal event releases the next automatic send.
             merge(

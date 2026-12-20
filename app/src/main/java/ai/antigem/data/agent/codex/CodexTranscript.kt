@@ -1,5 +1,6 @@
 package ai.antigem.data.agent.codex
 
+import ai.antigem.data.agent.AttachedFileBlocks
 import ai.antigem.data.agent.opencode.a
 import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
@@ -21,6 +22,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import ai.antigem.i18n.L
 
+/** Platform-owned media cache, file URL and MIME hooks for [CodexTranscript]. */
+interface CodexTranscriptHost {
+    fun storeDataUri(dataUri: String): String = dataUri
+    fun rawFileUrl(path: String): String = ""
+    fun mimeOf(path: String): String = AttachedFileBlocks.fallbackMimeOf(path)
+
+    object Default : CodexTranscriptHost
+}
+
 /**
  * One Codex chat (thread) as the app shows it. Codex describes a chat as turns, each a list of items (the user's
  * message, the agent's messages and reasoning, commands, file changes, tool calls…). History (`thread/turns/list`)
@@ -30,7 +40,10 @@ import ai.antigem.i18n.L
  *
  * Not thread safe: the backend only touches it on its single worker.
  */
-class CodexTranscript(var threadId: String = "") {
+class CodexTranscript(
+    var threadId: String = "",
+    private val host: CodexTranscriptHost = CodexTranscriptHost.Default
+) {
 
     class Item(val id: String, var type: String, var json: JsonObject) {
         /** agentMessage / plan text (deltas while it streams). */
@@ -210,8 +223,8 @@ class CodexTranscript(var threadId: String = "") {
             val p = el as? JsonObject ?: return@map el
             val url = p.str("url")
             if (p.str("type") != "image" || url == null || !url.startsWith("data:") || !url.contains(";base64,")) return@map p
-            val stored = ai.antigem.data.media.InlineMediaStore.storedDataUri(url)
-            if (stored == url) return@map p
+            val stored = host.storeDataUri(url)
+            if (stored == url || stored.isEmpty()) return@map p
             changed = true
             JsonObject(p - "url" + mapOf(STORED_IMAGE_KEY to JsonPrimitive(stored), "mime" to JsonPrimitive(url.substringAfter("data:").substringBefore(';'))))
         }
@@ -450,6 +463,10 @@ class CodexTranscript(var threadId: String = "") {
     /** The ids of the turns, oldest first. */
     fun turnIds(): List<String> = turns.keys.toList()
 
+    /** Client message correlation ids (`clientId`) confirmed in loaded userMessage items. */
+    fun seenClientIds(): Set<String> =
+        turns.values.flatMap { t -> t.items.values.mapNotNull { it.json.str("clientId") } }.toSet()
+
     /** What was asked in each turn, oldest first (as sent: hidden blocks included). */
     fun prompts(): List<String> = turns.values.mapNotNull { promptOf(it) }
 
@@ -518,7 +535,7 @@ class CodexTranscript(var threadId: String = "") {
         }
         made = nextMade
         for (lp in localPrompts.values) {
-            val (text, files) = ai.antigem.data.files.AttachedFiles.extract(lp.text, "local_" + lp.clientId)
+            val (text, files) = AttachedFileBlocks.extract(lp.text, "local_" + lp.clientId, host::rawFileUrl)
             out.add(ChatMessage(id = "local_" + lp.clientId, conversationId = conversationId, role = MessageRole.USER,
                 content = text + attachmentsSuffix(lp.attachmentNames), attachments = lp.images + files, createdAt = lp.created,
                 checkpointKey = lp.clientId))
@@ -576,8 +593,8 @@ class CodexTranscript(var threadId: String = "") {
     private fun userMessage(conversationId: String, item: Item, t: Turn): ChatMessage {
         val parts = item.json.a("content").orEmpty().mapNotNull { it.obj() }
         // files sent by path are listed in the message's hidden text: shown as cards
-        val (text, files) = ai.antigem.data.files.AttachedFiles.extract(
-            parts.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text").orEmpty() }, item.id
+        val (text, files) = AttachedFileBlocks.extract(
+            parts.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text").orEmpty() }, item.id, host::rawFileUrl
         )
         // images show as previews: a localImage is a file on the bridge machine, an image a data URL
         val images = parts.mapIndexedNotNull { i, p ->
@@ -585,8 +602,8 @@ class CodexTranscript(var threadId: String = "") {
                 "localImage" -> p.str("path")?.takeIf { it.isNotBlank() }?.let { path ->
                     ai.antigem.domain.model.ChatAttachment(
                         id = "${item.id}_img_$i", name = path.substringAfterLast('/'), path = path, isImage = true,
-                        url = ai.antigem.data.files.FileExplorerApi.rawUrl(path),
-                        mimeType = ai.antigem.data.files.AttachedFiles.mimeOf(path)
+                        url = host.rawFileUrl(path).ifBlank { null },
+                        mimeType = host.mimeOf(path)
                     )
                 }
                 "image" -> p.str(STORED_IMAGE_KEY)?.let { file ->

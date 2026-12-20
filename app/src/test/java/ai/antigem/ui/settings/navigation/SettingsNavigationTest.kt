@@ -72,15 +72,15 @@ class SettingsNavigationTest {
         assertEquals(1, unavailable)
     }
 
-    @Test fun aSecondRequestCannotReplaceThePendingServerDecision() {
-        val nav = navigation(SettingsRoute.of(SERVERS))
-        nav.serversUnsaved = true
+    @Test fun aSecondRequestCannotReplaceThePendingEditorDecision() {
+        val nav = navigation(SettingsRoute.of(ANTIGRAVITY))
+        nav.agentEdits[nav.visit.id] = {}
         nav.receive(SettingsLaunch.named("TERMINAL"))
         nav.receive(SettingsLaunch.named("PETS"))
         assertTrue(nav.confirmingLeave)
         nav.keepEditing()
-        assertEquals(SERVERS, nav.current.section)
-        assertTrue(nav.serversUnsaved)
+        assertEquals(ANTIGRAVITY, nav.current.section)
+        assertTrue(nav.unsaved)
         nav.receive(SettingsLaunch.named("TERMINAL"))
         nav.receive(SettingsLaunch.named("PETS"))
         nav.discard()
@@ -90,9 +90,9 @@ class SettingsNavigationTest {
     }
 
     @Test fun guardsManageSearchBackAndDone() {
-        val nav = navigation(SettingsRoute.of(SERVERS))
-        nav.serversUnsaved = true
-        nav.open(SettingsRoute.Ubuntu("/selected"))
+        val nav = navigation(SettingsRoute.of(ANTIGRAVITY))
+        nav.agentEdits[nav.visit.id] = {}
+        nav.open(SERVERS)
         assertTrue(nav.confirmingLeave)
         nav.keepEditing()
         nav.openSearch()
@@ -125,7 +125,7 @@ class SettingsNavigationTest {
             val nav = navigation(origin, allowed = { true })
             nav.openSearch()
             nav.openResult(SettingsRoute.of(AGENT_MEMORY)) {
-                nav.search.target = SearchTarget(AGENT_MEMORY, "row", 1L)
+                nav.search.target = SearchTarget(AGENT_MEMORY, "row", page = null, title = "Memory", token = 1L)
             }
             assertNull(other.search.target)
             nav.open(AGENT_HISTORY)
@@ -134,8 +134,8 @@ class SettingsNavigationTest {
             assertEquals(AGENT_MEMORY, nav.current.section)
             nav.back()
             assertTrue(nav.searchOpen)
-            assertFalse(other.search.takeBackToResults())
-            assertTrue(nav.search.takeBackToResults())
+            assertFalse(other.search.backToResults)
+            assertTrue(nav.search.backToResults)
             nav.back()
             assertEquals(origin, nav.current)
         }
@@ -162,7 +162,7 @@ class SettingsNavigationTest {
         assertEquals(emptyList<SettingsSection>(), MAIN.chain())
         assertEquals(listOf(AGENTS, AGENT_MEMORY, AGENT_HISTORY), AGENT_HISTORY.chain())
         assertEquals(listOf(JARVIS, JARVIS_AGENT), JARVIS_AGENT.chain())
-        assertEquals(listOf(CLAUDE, CLAUDE_PAGE), CLAUDE_PAGE.chain())
+        assertEquals(listOf(AGENTS, CLAUDE, CLAUDE_PAGE), CLAUDE_PAGE.chain())
     }
 
     @Test fun directEntryStopsAtItsActualBoundary() {
@@ -202,14 +202,27 @@ class SettingsNavigationTest {
         assertTrue(nav.atRoot)
     }
 
-    @Test fun invalidatedDestinationKeepsDirtyFormGuarded() {
-        val nav = navigation(SettingsRoute.of(SERVERS))
-        nav.serversUnsaved = true
+    @Test fun keepingEditsAfterDestinationBecomesUnavailableStillGuardsDone() {
+        val nav = navigation(SettingsRoute.of(ANTIGRAVITY))
+        nav.agentEdits[nav.visit.id] = { fail("Edits should be retained") }
+        nav.open(CODEX)
+        access = access.copy(agents = setOf(AgentKind.AGY))
+        nav.keepEditing()
+        assertEquals(ANTIGRAVITY, nav.current.section)
+        nav.done()
+        assertTrue(nav.confirmingLeave)
+    }
+
+    @Test fun discardRechecksDestinationBeforeLeavingEditor() {
+        val nav = navigation(SettingsRoute.of(ANTIGRAVITY))
+        nav.agentEdits[nav.visit.id] = {}
         nav.open(CODEX)
         access = access.copy(agents = setOf(AgentKind.AGY))
         nav.discard()
-        assertEquals(SERVERS, nav.current.section)
+        assertEquals(ANTIGRAVITY, nav.current.section)
+        assertEquals(1, unavailable)
+        assertFalse(nav.unsaved)
         nav.done()
-        assertTrue(nav.confirmingLeave)
+        assertEquals(1, dismissed)
     }
 }

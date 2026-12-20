@@ -3,6 +3,9 @@
 package ai.antigem.ui.components
 
 import ai.antigem.i18n.L
+import ai.antigem.theme.LocalUiSurfaceConfig
+import ai.antigem.theme.adjustBlur
+import ai.antigem.ui.foundation.LocalReducedMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,14 +50,21 @@ internal fun ChatCircleButton(
     content: @Composable () -> Unit
 ) {
     if (backdrop != null) {
-        GlassIconButton(onClick = onClick, backdrop = backdrop, material = GlassTopAppBarDefaults.buttonMaterial().adjustBlur(),
-            size = size, modifier = modifier, content = content)
+        GlassIconButton(
+            onClick = onClick,
+            backdrop = backdrop,
+            material = GlassTopAppBarDefaults.buttonMaterial().adjustBlur(LocalUiSurfaceConfig.current.strength),
+            size = size,
+            modifier = modifier,
+            content = content
+        )
     } else {
         val interaction = remember { MutableInteractionSource() }
+        val reducedMotion = LocalReducedMotion.current
         Box(
             modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = .5f), CircleShape)
-                .glassPress(interaction)
+                .then(if (reducedMotion) Modifier else Modifier.glassPress(interaction))
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center
         ) { content() }

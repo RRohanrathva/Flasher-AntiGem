@@ -8,10 +8,8 @@ import java.io.File
 
 /** Shared by the Termux file and private appearance fonts. Call on Dispatchers.IO. */
 internal object FontFiles {
-    private const val MAX_FONT_BYTES = 50L * 1024 * 1024
-
     fun load(file: File): Typeface? =
-        if (file.length() in 12L..MAX_FONT_BYTES && hasValidFontHeader(file)) decodeTypeface(file) else null
+        if (hasValidFontSize(file.length()) && hasValidFontHeader(file)) decodeTypeface(file) else null
 
     fun replace(context: Context, uri: Uri, target: File): Pair<Typeface, String?>? {
         val parent = target.parentFile ?: return null
@@ -49,22 +47,6 @@ internal object FontFiles {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()
-
-    /** Checks standard TrueType / OpenType / TTC SFNT magic headers before invoking FreeType. */
-    private fun hasValidFontHeader(file: File): Boolean {
-        val head = ByteArray(4)
-        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
-        if (n < 4) return false
-        val b0 = head[0].toInt() and 0xFF
-        val b1 = head[1].toInt() and 0xFF
-        val b2 = head[2].toInt() and 0xFF
-        val b3 = head[3].toInt() and 0xFF
-        return (b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) || // TrueType
-            (b0 == 'O'.code && b1 == 'T'.code && b2 == 'T'.code && b3 == 'O'.code) || // OpenType CFF
-            (b0 == 't'.code && b1 == 'r'.code && b2 == 'u'.code && b3 == 'e'.code) || // Apple TrueType
-            (b0 == 't'.code && b1 == 't'.code && b2 == 'c'.code && b3 == 'f'.code) || // TrueType Collection
-            (b0 == 't'.code && b1 == 'y'.code && b2 == 'p'.code && b3 == '1'.code)    // SFNT Type1
-    }
 
     private fun decodeTypeface(file: File): Typeface? = try {
         val tf = Typeface.createFromFile(file)

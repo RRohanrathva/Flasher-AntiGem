@@ -225,7 +225,13 @@ internal fun ChatHistoryDrawer(
     } else 0L
     val options = HistoryOptions(filter, searchQuery, grouped, archived, state.parents, state.groups,
         teamsEnabled, teamVersion)
-    val snapshot = rememberHistorySnapshot(state, conversations, jarvisConversations, teamChats, pinnedIds, options, isOpen)
+    val teamLookup = remember(teamsEnabled) {
+        if (teamsEnabled) AndroidHistoryTeamLookup else HistoryTeamLookup.None
+    }
+    val snapshot = rememberHistorySnapshot(
+        state, conversations, jarvisConversations, teamChats, pinnedIds, options, isOpen,
+        teamLookup = teamLookup
+    )
     val folders = snapshot.catalog.folders
     val jarvisIds = snapshot.catalog.jarvisIds
     val archivedIds = snapshot.catalog.archivedIds
@@ -760,24 +766,12 @@ private fun HistorySection(
     }
 }
 
-internal fun formatRelativeTime(timestampMillis: Long): String {
-    if (timestampMillis <= 0L) return ""
-    val now = System.currentTimeMillis()
-    val diff = (now - timestampMillis).coerceAtLeast(0L)
-    val minutes = diff / 60_000L
-    val hours = diff / 3_600_000L
-    val days = diff / 86_400_000L
-    val months = days / 30L
-    val years = days / 365L
+private object AndroidHistoryTeamLookup : HistoryTeamLookup {
+    override fun isMemberChat(chatId: String): Boolean =
+        ai.antigem.data.teams.TeamCore.memberOfListedChat(chatId) != null
 
-    return when {
-        minutes < 1 -> "now"
-        hours < 1 -> "${minutes}m"
-        days < 1 -> "${hours}h"
-        days < 30 -> "${days}d"
-        days < 365 -> "${months.coerceAtLeast(1)}mo"
-        else -> "${years.coerceAtLeast(1)}y"
-    }
+    override fun memberName(memberId: String): String? =
+        ai.antigem.data.teams.TeamCore.member(memberId)?.name
 }
 
 private fun DateSection.label(): String = when (this) {

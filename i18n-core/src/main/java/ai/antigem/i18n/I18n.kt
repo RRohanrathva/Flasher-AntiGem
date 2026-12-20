@@ -1,7 +1,7 @@
 package ai.antigem.i18n
 
 /**
- * The lookups behind [L] (generated from assets/i18n/en.json, see GenerateStringsTask in i18n-core/build.gradle.kts).
+ * The lookups behind [L] (generated from assets/i18n/en.json by the shared GenerateStringsTask).
  *
  * In English [table] is null and every accessor returns the English literal compiled into it: nothing is looked up.
  * In another language an accessor reads one slot of [table]; a slot the language leaves empty shows English.

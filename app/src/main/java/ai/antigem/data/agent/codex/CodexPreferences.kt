@@ -11,39 +11,39 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** Codex choices the app remembers: the model and reasoning effort for new chats, and the approval mode. */
-class CodexPreferences(context: Context) {
+class CodexPreferences(context: Context) : CodexSettings {
     private val prefs = context.applicationContext.getSharedPreferences("codex_prefs", Context.MODE_PRIVATE)
 
     private val _model = MutableStateFlow(prefs.getString(KEY_MODEL, "").orEmpty())
     /** Model id for new chats; blank = Codex's default model. */
-    val model: StateFlow<String> = _model.asStateFlow()
+    override val model: StateFlow<String> = _model.asStateFlow()
 
     private val _effort = MutableStateFlow(prefs.getString(KEY_EFFORT, "").orEmpty())
     /** Reasoning effort ("low", "medium", "high", …); blank = the model's default. */
-    val effort: StateFlow<String> = _effort.asStateFlow()
+    override val effort: StateFlow<String> = _effort.asStateFlow()
 
     private val _permissionMode = MutableStateFlow(prefs.getString(KEY_MODE, MODE_AUTO) ?: MODE_AUTO)
     /** [MODE_READ_ONLY], [MODE_ASK], [MODE_AUTO] or [MODE_FULL]. */
-    val permissionMode: StateFlow<String> = _permissionMode.asStateFlow()
+    override val permissionMode: StateFlow<String> = _permissionMode.asStateFlow()
 
-    fun setModel(id: String) {
+    override fun setModel(id: String) {
         prefs.edit().putString(KEY_MODEL, id).apply()
         _model.value = id
     }
 
-    fun setEffort(effort: String) {
+    override fun setEffort(effort: String) {
         prefs.edit().putString(KEY_EFFORT, effort).apply()
         _effort.value = effort
     }
 
     /** The model picker's provider chip last picked ("" = All). */
-    fun pickerProvider(): String = prefs.getString(KEY_PICKER_PROVIDER, "").orEmpty()
+    override fun pickerProvider(): String = prefs.getString(KEY_PICKER_PROVIDER, "").orEmpty()
 
-    fun setPickerProvider(id: String) {
+    override fun setPickerProvider(id: String) {
         prefs.edit().putString(KEY_PICKER_PROVIDER, id).apply()
     }
 
-    fun setPermissionMode(mode: String) {
+    override fun setPermissionMode(mode: String) {
         prefs.edit().putString(KEY_MODE, mode).apply()
         _permissionMode.value = mode
     }
@@ -55,43 +55,25 @@ class CodexPreferences(context: Context) {
         private const val KEY_PICKER_PROVIDER = "picker_provider"
 
         /** Reads the project; asks before any change or command that needs more. */
-        const val MODE_READ_ONLY = "read-only"
+        const val MODE_READ_ONLY = CodexPolicy.MODE_READ_ONLY
         /** Edits the project; asks before every command that is not a known safe one. */
-        const val MODE_ASK = "ask"
+        const val MODE_ASK = CodexPolicy.MODE_ASK
         /** Codex's default: edits and runs commands inside the project; asks before going outside it or online. */
-        const val MODE_AUTO = "auto"
+        const val MODE_AUTO = CodexPolicy.MODE_AUTO
         /** No sandbox and no questions. */
-        const val MODE_FULL = "full"
+        const val MODE_FULL = CodexPolicy.MODE_FULL
 
-        val MODES = listOf(MODE_READ_ONLY, MODE_ASK, MODE_AUTO, MODE_FULL)
+        val MODES = CodexPolicy.MODES
 
         /** `approvalPolicy` of a mode (thread/start, turn/start). */
-        fun approvalPolicy(mode: String): String = when (mode) {
-            MODE_ASK -> "untrusted"
-            MODE_FULL -> "never"
-            else -> "on-request"
-        }
+        fun approvalPolicy(mode: String): String = CodexPolicy.approvalPolicy(mode)
 
         /** `sandbox` of a mode for thread/start. */
-        fun sandboxMode(mode: String): String = when (mode) {
-            MODE_READ_ONLY -> "read-only"
-            MODE_FULL -> "danger-full-access"
-            else -> "workspace-write"
-        }
+        fun sandboxMode(mode: String): String = CodexPolicy.sandboxMode(mode)
 
         /** `sandboxPolicy` of a mode for turn/start (applies to that turn and the next ones). */
-        fun sandboxPolicy(mode: String): JsonElement = when (mode) {
-            MODE_READ_ONLY -> buildJsonObject { put("type", "readOnly"); put("networkAccess", false) }
-            MODE_FULL -> buildJsonObject { put("type", "dangerFullAccess") }
-            else -> buildJsonObject {
-                put("type", "workspaceWrite")
-                put("writableRoots", JsonArray(emptyList()))
-                put("networkAccess", false)
-                put("excludeTmpdirEnvVar", false)
-                put("excludeSlashTmp", false)
-            }
-        }
+        fun sandboxPolicy(mode: String): JsonElement = CodexPolicy.sandboxPolicy(mode)
 
-        fun approvalPolicyJson(mode: String): JsonElement = JsonPrimitive(approvalPolicy(mode))
+        fun approvalPolicyJson(mode: String): JsonElement = CodexPolicy.approvalPolicyJson(mode)
     }
 }

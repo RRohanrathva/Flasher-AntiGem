@@ -9,11 +9,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-// Keep the library call lazy. The blur AAR targets API 33 even when the app runs on API 24.
-internal inline fun chatEffectsAvailable(
-    sdk: Int, accelerated: Boolean, preview: Boolean, shaderSupported: () -> Boolean
-): Boolean = sdk >= 33 && accelerated && !preview && shaderSupported()
-
 /** Shared by the main chat, floating chat and settings. Persist names so adding options won't change a choice. */
 internal object ModernUi {
     enum class Strength(val factor: Float) { LIGHT(.45f), STANDARD(1f), STRONG(1.6f) }
@@ -75,6 +70,14 @@ internal object ModernUi {
     ) { top.yukonga.miuix.kmp.material.isRuntimeShaderSupported() }
 
     fun effectsAvailable(view: View) = shadersAvailable(view)
+
+    fun surfaceConfig(available: Boolean): UiSurfaceConfig = UiSurfaceConfig(
+        effects = effects,
+        effectsAvailable = available,
+        strength = GlassStrength.entries[strength.ordinal],
+        menuMotion = menuMotion,
+        motionSupported = motionSupported,
+    )
 
     fun chooseMarker(value: Marker) {
         marker = value

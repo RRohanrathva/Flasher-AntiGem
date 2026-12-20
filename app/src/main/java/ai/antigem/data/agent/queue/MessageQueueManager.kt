@@ -77,6 +77,8 @@ class QueueDelivery(val message: PendingMessage, val immediate: Boolean = false)
 }
 
 interface QueueStorage {
+    /** Hosts with a transactional session index wait for a persisted reservation before dispatch. */
+    val durableReservations: Boolean get() = false
     fun settings(): QueueSettings
     fun configure(settings: QueueSettings)
     suspend fun load(): List<ChatQueue>
@@ -85,7 +87,7 @@ interface QueueStorage {
 }
 
 /**
- * Owned by the app's chat VM. All mutations are on its main scope. A send reserves one immutable
+ * Owned by one chat session. All mutations are on its main scope. A send reserves one immutable
  * item before any asynchronous work. The backend gets its own attachments, never the editor's.
  */
 class MessageQueueManager(
@@ -112,26 +114,47 @@ class MessageQueueManager(
     private val currentTarget = MutableStateFlow<QueueTarget?>(null)
     private val interrupting = mutableMapOf<QueueKey, String>()
 
+    private val restoredSignal = if (storage.durableReservations) CompletableDeferred<Boolean>() else null
+    private var pendingCommit: CompletableDeferred<Boolean>? = null
+
+    internal suspend fun awaitRestore() = restoredSignal?.await() ?: loaded
+
+    /** Include host metadata edits in the next atomic queue snapshot. */
+    internal fun checkpoint(): Deferred<Boolean> {
+        check(loaded && restoredSignal != null)
+        val commit = pendingCommit ?: CompletableDeferred<Boolean>().also { pendingCommit = it }
+        writes.trySend(Unit)
+        return commit
+    }
+
     init {
         scope.launch {
             val restored = try {
                 storage.load()
             } catch (e: java.io.IOException) {
                 storageError()
-                emptyList()
+                restoredSignal?.complete(false)
+                return@launch
             }
             if (prefs.value.persist) for (q in restored) {
                 if (q.key in forgotten || q.items.isEmpty()) continue
                 val added = queues[q.key]?.items.orEmpty()
                 queues[q.key] = q.copy(
                     items = q.items + added, sending = null, awaitingTurn = false,
-                    paused = if (q.sending != null) QueuePause.UNCONFIRMED else QueuePause.RESTORED
+                    paused = when {
+                        q.sending != null || q.paused == QueuePause.UNCONFIRMED -> QueuePause.UNCONFIRMED
+                        restoredSignal != null && q.paused != null -> q.paused
+                        else -> QueuePause.RESTORED
+                    }
                 )
             }
             forgotten.clear()
             loaded = true
+            restoredSignal?.complete(true)
             refresh()
             for (signal in writes) {
+                val commit = pendingCommit
+                pendingCommit = null
                 val snapshot = queues.values.toList()
                 try {
                     val staged = storage.save(snapshot, prefs.value.persist).associateBy { it.id }
@@ -145,10 +168,14 @@ class MessageQueueManager(
                         }
                         refresh()
                     }
+                    commit?.complete(true)
                 } catch (e: java.io.IOException) {
+                    commit?.complete(false)
                     storageError()
                     queues.keys.toList().forEach { key ->
-                        queues[key]?.let { queues[key] = it.copy(paused = QueuePause.STORAGE) }
+                        queues[key]?.let {
+                            if (it.paused != QueuePause.UNCONFIRMED) queues[key] = it.copy(paused = QueuePause.STORAGE)
+                        }
                     }
                     refresh()
                 }
@@ -157,6 +184,7 @@ class MessageQueueManager(
     }
 
     fun configure(value: QueueSettings) {
+        require(restoredSignal == null || value.persist) { "Durable sessions require a reservation journal" }
         val old = prefs.value
         prefs.value = value.copy(delaySeconds = value.delaySeconds.coerceIn(0, 10))
         storage.configure(prefs.value)
@@ -175,13 +203,42 @@ class MessageQueueManager(
         if (q == null && !t.busy) return QueueDecision.SEND
         if (!loaded || attachments.size > 32) return QueueDecision.FULL
         val item = PendingMessage(text, attachments.toList())
-        val current = q ?: ChatQueue(t.key)
-        val next = current.copy(items = current.items + item)
-        if (!fits(next)) return QueueDecision.FULL
-        queues[t.key] = next
+        if (!append(t.key, item)) return QueueDecision.FULL
         changed()
         return QueueDecision.QUEUED
     }
+
+    private fun append(key: QueueKey, item: PendingMessage): Boolean {
+        val current = queues[key] ?: ChatQueue(key)
+        val next = current.copy(items = current.items + item)
+        if (!fits(next)) return false
+        queues[key] = next
+        return true
+    }
+
+    /** Transfer the composer entry and reserve even the first idle send in the same snapshot. */
+    internal fun submit(key: QueueKey, item: PendingMessage, consume: () -> Unit): Boolean {
+        val t = target() ?: return false
+        if (restoredSignal == null || !loaded || !t.available || t.key != key || !prefs.value.persist ||
+            (item.text.isBlank() && item.attachments.isEmpty())) return false
+        val immediate = !t.busy && queues[key] == null
+        if ((!immediate && !prefs.value.enabled) || editing != null || !append(key, item)) return false
+        consume()
+        changed()
+        if (immediate) send(key, item.id)
+        return true
+    }
+
+    /** Keep a recoverable copy before a destructive thread revert. Only the caller can resume it. */
+    internal suspend fun stageRetry(item: PendingMessage): Boolean {
+        val t = target() ?: return false
+        if (restoredSignal == null || !loaded || !t.available || t.busy || queues[t.key] != null ||
+            !prefs.value.persist || !append(t.key, item)) return false
+        pause(t.key, true)
+        return checkpoint().await() && target()?.key == t.key
+    }
+
+    internal fun hasQueue(key: QueueKey) = key in queues
 
     private fun fits(q: ChatQueue) = QueueLimits.valid(queues.values.filter { it.key != q.key } + q)
 
@@ -221,7 +278,8 @@ class MessageQueueManager(
                 queues[t.key] = q
             }
         }
-        val ready = loaded && t.available && q.sending == null && editing == null
+        val held = restoredSignal != null && q.paused == QueuePause.UNCONFIRMED
+        val ready = loaded && !held && t.available && q.sending == null && editing == null
         val v = QueueView(q, prefs.value.enabled && (q.automatic ?: prefs.value.automatic),
             ready && !t.busy, t.available, ready && (!t.busy || t.canSendNow), t.turn)
         val previous = visible.value
@@ -281,8 +339,16 @@ class MessageQueueManager(
 
     fun mode(key: QueueKey, automatic: Boolean) = update(key) { it.copy(automatic = automatic) }
     fun pause(key: QueueKey, pause: Boolean) = update(key) {
-        if (pause) it.copy(paused = QueuePause.USER)
+        if (restoredSignal != null && it.paused == QueuePause.UNCONFIRMED) it
+        else if (pause) it.copy(paused = QueuePause.USER)
         else it.copy(paused = null, awaitingTurn = target()?.busy == true)
+    }
+
+    /** Only after matching the held rows against history. Keep the queue paused for explicit action. */
+    internal fun reconciled(key: QueueKey, reviewed: List<PendingMessage>, delivered: Set<String>) {
+        val q = queues[key] ?: return
+        if (key != target()?.key || q.paused != QueuePause.UNCONFIRMED || q.items != reviewed || q.sending != null) return
+        update(key) { it.copy(items = it.items.filterNot { item -> item.id in delivered }, paused = QueuePause.USER) }
     }
 
     fun editing(id: String?) {
@@ -316,12 +382,20 @@ class MessageQueueManager(
         val t = target() ?: return
         val q = queues[key] ?: return
         if (!loaded || key != t.key || !t.available || q.sending != null || editing != null) return
+        if (restoredSignal != null && q.paused == QueuePause.UNCONFIRMED) return
         if (t.busy && (auto || !t.canSendNow || confirmedTurn != t.turn)) return
         if (auto && (visible.value?.autoReady != true || q.items.first().id != id)) return
         val item = q.items.firstOrNull { it.id == id } ?: return
         queues[key] = q.copy(sending = id, awaitingTurn = true)
+        val reservation = if (restoredSignal != null) checkpoint() else null
         changed()
         scope.launch {
+            if (reservation?.await() == false) {
+                queues.values.firstOrNull { it.sending == id }?.key?.let { actual ->
+                    update(actual) { it.copy(sending = null, paused = QueuePause.STORAGE) }
+                }
+                return@launch
+            }
             val message = try {
                 mediaRead.withLock { storage.read(item) }
             } catch (e: java.io.IOException) {

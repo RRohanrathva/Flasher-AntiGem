@@ -54,6 +54,8 @@ const hubOfflineProbes = 3
 
 // HubManager supervises the background `agy --hub` process on port 1235.
 type HubManager struct {
+	// Headless owns only its child, with no interactive output or implicit extra roots.
+	Headless bool
 	// NoPatch (--no-agy-patch): leave the agy binary untouched (desktop / VS Code). The hub then keeps agy's standard
 	// x-codeium-csrf-token header, and the bridge's own calls to it use that header too.
 	NoPatch bool
@@ -411,6 +413,13 @@ func (m *HubManager) FetchCsrfToken() string {
 	return ""
 }
 
+// Running reports availability without copying credentials, logs or errors.
+func (m *HubManager) Running() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.status == HubStatusOnline
+}
+
 // GetStatusInfo returns the current status, csrf token, last error, and captured logs.
 func (m *HubManager) GetStatusInfo() (string, string, string, []string) {
 	m.mu.Lock()
@@ -577,7 +586,7 @@ func (m *HubManager) IsPortActive() bool {
 func (m *HubManager) IsRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.isRunning || m.isHubReady()
+	return m.isRunning || (!m.Headless && m.isHubReady())
 }
 
 // Start launches agy --hub with interactive feedback, a spinner, and non-blocking update bypass.
@@ -586,6 +595,14 @@ func (m *HubManager) Start() error {
 		return fmt.Errorf("Antigravity is turned off in the app")
 	}
 	m.mu.Lock()
+	if m.Headless {
+		select {
+		case <-m.monitorStop:
+			m.mu.Unlock()
+			return context.Canceled
+		default:
+		}
+	}
 	m.agyMissing = false
 	// our own agy --hub is already starting or running: the app's Install and the monitor (agy appeared) can both start
 	// it. The second one must not launch another, nor take ours for an outside hub below (Stop would then leave it running)
@@ -595,6 +612,11 @@ func (m *HubManager) Start() error {
 	}
 	// 1. Check if already active and responding to RPC requests
 	if m.isHubReady() {
+		if m.Headless {
+			m.setStatusLocked(HubStatusError, "hub port occupied")
+			m.mu.Unlock()
+			return errors.New("hub port occupied")
+		}
 		m.isRunning = true
 		m.isExternal = true
 		m.mu.Unlock()
@@ -677,7 +699,7 @@ func (m *HubManager) Start() error {
 		}
 	}
 	// files the app copied from the phone for its chats: readable even when outside-workspace access asks first
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home, err := os.UserHomeDir(); !m.Headless && err == nil && home != "" {
 		if uploads := filepath.Join(home, ".antigem", "uploads"); os.MkdirAll(uploads, 0o700) == nil {
 			args = append(args, "--add-dir="+uploads)
 		}
@@ -691,12 +713,15 @@ func (m *HubManager) Start() error {
 	m.cancel = cancel
 
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
+	if m.Headless || runtime.GOOS == "windows" {
 		// no sh on Windows: agy is started directly
 		cmd = exec.CommandContext(ctx, m.AgyBinPath, args...)
 	} else {
 		shArgs := append([]string{"-c", `exec "$0" "$@"`, m.AgyBinPath}, args...)
 		cmd = exec.CommandContext(ctx, "sh", shArgs...)
+	}
+	if m.Headless {
+		cmd.Dir = wsDir
 	}
 	procgroup.Setup(cmd)
 
@@ -748,8 +773,11 @@ func (m *HubManager) Start() error {
 		handleLine = func(line string) { m.handleHubLine(redact(line)) }
 	}
 
-	stdoutPipe, errOut := cmd.StdoutPipe()
-	stderrPipe, errErr := cmd.StderrPipe()
+	var stdoutPipe, stderrPipe io.ReadCloser
+	if !m.Headless {
+		stdoutPipe, _ = cmd.StdoutPipe()
+		stderrPipe, _ = cmd.StderrPipe()
+	}
 
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -774,7 +802,7 @@ func (m *HubManager) Start() error {
 	var streamWg sync.WaitGroup
 
 	// Stream stdout & stderr cleanly with [agy-hub] prefix and extract auth URLs
-	if errOut == nil {
+	if stdoutPipe != nil {
 		streamWg.Add(1)
 		go func() {
 			defer streamWg.Done()
@@ -784,7 +812,7 @@ func (m *HubManager) Start() error {
 			}
 		}()
 	}
-	if errErr == nil {
+	if stderrPipe != nil {
 		streamWg.Add(1)
 		go func() {
 			defer streamWg.Done()
@@ -862,6 +890,10 @@ func (m *HubManager) Start() error {
 	if ready {
 		tok := m.FetchCsrfToken()
 		m.mu.Lock()
+		if m.Headless && !m.isRunning {
+			m.mu.Unlock()
+			return context.Canceled
+		}
 		if tok != "" {
 			m.csrfToken = tok
 		}

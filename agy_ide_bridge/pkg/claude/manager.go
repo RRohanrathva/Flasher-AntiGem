@@ -771,3 +771,13 @@ func errorMessage(text string) []byte {
 	}{"bridge_error", text})
 	return b
 }
+
+// Running exposes only aggregate process state for an authorized status read.
+func (m *Manager) Running() bool {
+	for _, state := range m.Snapshot() {
+		if state.Live {
+			return true
+		}
+	}
+	return false
+}

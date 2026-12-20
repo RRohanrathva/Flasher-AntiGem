@@ -42,7 +42,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import ai.antigem.ui.components.LocalRevealBlock
 import ai.antigem.ui.components.RevealBlock
 import ai.antigem.ui.components.LocalWorkContext
@@ -165,11 +164,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ai.antigem.ui.cloud.cloudProjectsSection
 import ai.antigem.ui.components.hiddenWhileOffscreen
 import ai.antigem.i18n.L
@@ -223,13 +220,13 @@ private const val MESSAGE_PACE_MS = 250L
  * arrives, at most [MESSAGE_PACE_MS] late.
  */
 private fun pacedMessages(
-    source: kotlinx.coroutines.flow.StateFlow<ChatViewModel.ScreenFeed>,
+    source: kotlinx.coroutines.flow.StateFlow<ScreenFeed>,
     slow: () -> Boolean
-): kotlinx.coroutines.flow.Flow<ChatViewModel.ScreenFeed> = kotlinx.coroutines.flow.channelFlow {
-    var sent: ChatViewModel.ScreenFeed? = null
+): kotlinx.coroutines.flow.Flow<ScreenFeed> = kotlinx.coroutines.flow.channelFlow {
+    var sent: ScreenFeed? = null
     var sentAt = 0L
     var timer: kotlinx.coroutines.Job? = null
-    suspend fun pass(list: ChatViewModel.ScreenFeed) {
+    suspend fun pass(list: ScreenFeed) {
         sent = list
         sentAt = android.os.SystemClock.uptimeMillis()
         send(list)
@@ -250,7 +247,7 @@ private fun pacedMessages(
         val list = feed.messages
         val lastList = last?.messages
         // (the loading flag changing passes at once too: it goes with its messages)
-        val urgent = last == null || lastList == null || !slow() || feed.loading != last.loading || list.isEmpty() ||
+        val urgent = last == null || lastList == null || !slow() || feed.chatId != last.chatId || feed.loading != last.loading || list.isEmpty() ||
             lastList.isEmpty() || list.size < lastList.size || list.first().conversationId != lastList.first().conversationId
         val wait = MESSAGE_PACE_MS - (android.os.SystemClock.uptimeMillis() - sentAt)
         if (urgent || wait <= 0) {
@@ -1030,31 +1027,10 @@ fun ChatScreen(
     }
     // The `/` and `@` popups depend only on the command / mention being typed, so ordinary typing doesn't redraw this screen
     val slashTrigger by remember {
-        derivedStateOf {
-            val text = inputState.text
-            val index = text.lastIndexOf('/')
-            val isCommand = index == 0 || (index > 0 && text[index - 1].isWhitespace())
-            if (isCommand && inputState.selection.collapsed && inputState.selection.end == text.length &&
-                text.subSequence(index, text.length).none { it.isWhitespace() }
-            ) {
-                SlashTrigger(index, text.subSequence(index + 1, text.length).toString(), text.subSequence(0, index).isBlank())
-            } else null
-        }
+        derivedStateOf { slashTrigger(inputState.text, inputState.selection) }
     }
     val mentionTrigger by remember {
-        derivedStateOf {
-            val text = inputState.text
-            // The word being typed at the cursor (not just the end of the text), with nothing selected. Its @ must start
-            // the text or follow a space, so an email address (user@example.com) is no mention.
-            val selection = inputState.selection
-            val cursor = selection.end
-            val index = if (selection.collapsed) text.subSequence(0, cursor).lastIndexOf('@') else -1
-            if (index >= 0 && (index == 0 || text[index - 1].isWhitespace()) &&
-                text.subSequence(index + 1, cursor).none { it.isWhitespace() }
-            ) {
-                MentionTrigger(index, cursor, text.subSequence(index + 1, cursor).toString())
-            } else null
-        }
+        derivedStateOf { mentionTrigger(inputState.text, inputState.selection) }
     }
     var pendingMessageAction by remember { mutableStateOf<PendingMessageAction?>(null) }
     // Project checkpoints: the open chat's restore points, the "go back" sheet, and the one-time "track this project?"
@@ -1081,7 +1057,7 @@ fun ChatScreen(
     val terminatedToolDialogState by viewModel.terminatedToolDialog.collectAsState()
     val isConversationsLoading by viewModel.isConversationsLoading.collectAsState()
     val hasReceivedInitialSync by viewModel.hasReceivedInitialSync.collectAsState()
-    val isLoadingConversation by remember(screenFeedState) { derivedStateOf { screenFeedState.value.loading } }
+    val isLoadingConversation by remember(screenFeedState) { derivedStateOf { screenFeedState.value.loadingFor(currentConv?.id) } }
     val cachedCommands by ai.antigem.data.remote.SlashCommandsCache.commands.collectAsState()
     val allSlashCommands = if (isAgyChat) ai.antigem.data.remote.SlashCommandsCache.forCurrentWorkspace(cachedCommands)
         else emptyList()
@@ -1167,8 +1143,11 @@ fun ChatScreen(
     // built are merged: only the newest is built. The rows arrive with the messages they were made from (FeedSnapshot),
     // and everything below that compares messages with rows reads that snapshot, so the two never disagree.
     // rows are made only for the newest part of a chat; older ones as the list comes near its top (FeedWindow)
-    val feedWindow = remember(convKey) { FeedWindow.stateFor(convKey) }
-    SideEffect { FeedWindow.current = feedWindow }
+    val feedWindow = remember(viewModel, convKey) { FeedWindow.stateFor(convKey) }
+    DisposableEffect(feedWindow) {
+        FeedWindow.current = feedWindow
+        onDispose { if (FeedWindow.current === feedWindow) FeedWindow.current = null }
+    }
     val rowTopId = feedWindow.topFor(messages)
     // the agent loaded only the newest part of a long chat (its older messages come as the list nears the top)
     val dshPage = if (isDshChat) viewModel.dshBackend.olderPage.collectAsState().value
@@ -1179,24 +1158,15 @@ fun ChatScreen(
     val feedInput = remember(convKey, messages, selectedModelId, modelNameOf, voiceCallItems, rowTopId, olderOnServer) {
         FeedInput(convKey, messages, selectedModelId, modelNameOf, voiceCallItems, rowTopId, olderOnServer)
     }
-    val latestFeedInput by rememberUpdatedState(feedInput)
-    var builtFeed by remember { mutableStateOf<FeedSnapshot?>(null) }
-    LaunchedEffect(Unit) {
-        snapshotFlow { latestFeedInput }
-            .conflate()
-            .collect { input ->
-                val built = withContext(Dispatchers.Default) {
-                    try {
-                        FeedSnapshot.build(input)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e("ChatScreen", "Could not build the chat's rows", e)
-                        null
-                    }
-                }
-                if (built != null) builtFeed = built
-            }
+    val builtFeed = rememberFeedSnapshot<FeedInput, FeedSnapshot>(feedWindow, messages.isEmpty(), feedInput) { input, _ ->
+        try {
+            FeedSnapshot.build(input)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("ChatScreen", "Could not build the chat's rows", e)
+            null
+        }
     }
     // rows built while this chat had no messages yet (the moment it opened) don't count once its messages are here:
     // the loading view stays until the real rows exist, never an empty list in between
@@ -1213,7 +1183,7 @@ fun ChatScreen(
     // then its agent's messages came as new objects before the first rows built in the background: with nothing to show
     // the chat went blank for a few frames and every row came back, its footers fading in again). Only while it has
     // messages: a chat emptied (rewound, cleared) shows no old rows.
-    val lastFeed = remember(convKey) { arrayOfNulls<FeedSnapshot>(1) }
+    val lastFeed = remember(feedWindow) { arrayOfNulls<FeedSnapshot>(1) }
     val freshFeed = builtForThisChat ?: instantFeed
     // (never an empty set: rows made while the list was briefly empty would be "kept" as a blank chat)
     if (messages.isEmpty()) lastFeed[0] = null
@@ -1234,22 +1204,12 @@ fun ChatScreen(
     // debug timing (CHAT_PERF): the first frame with rows of a chat just opened
     if (ChatPerf.on && feedItems.isNotEmpty()) SideEffect { ChatPerf.frame(convKey, feedItems.size) }
 
-    // Fresh LazyListState per conversation, always at the end of the chat (no scroll position is remembered: a chat
-    // opened again holds only its newest part, so the newest message is the one place that is always there)
-    val hasFeedItems = feedItems.isNotEmpty()
-    val listState = remember(convKey, hasFeedItems) {
-        LazyListState(firstVisibleItemIndex = if (feedItems.isNotEmpty()) feedItems.size else 0)
-    }
-
-    // rows came above while the loader row was on screen (a fling to the top): the row under it goes back where it was,
-    // in the same layout pass as the new rows
-    feedWindow.anchorFor(feedItems)?.let { (index, offset) -> SideEffect { listState.requestScrollToItem(index, offset) } }
-    // older rows are built before the user reaches them: when the list is within PREFETCH_ROWS of its top
-    val windowMessages by rememberUpdatedState(messages)
+    val listState = rememberFeedListState(feedWindow, feedItems)
     val retryEarlier = if (isDshChat) {
-        rememberDshPaging(
-            page = dshPage, listState = listState, window = feedWindow, messages = messages,
-            ready = windowVisible && olderOnServer && rowTopId == null && feedSnapshot?.rowTopId == null &&
+        rememberCursorPaging(
+            before = dshPage?.beforeSeq, failures = dshPage?.failures ?: 0,
+            listState = listState, window = feedWindow, messages = messages,
+            ready = windowVisible && dshPage?.loading == false && olderOnServer && rowTopId == null && feedSnapshot?.rowTopId == null &&
                 feedItems.firstOrNull() === ChatFeedItem.OlderLoader &&
                 rowMessages.firstOrNull()?.id == viewModel.dshBackend.messages.value.firstOrNull()?.id,
             request = {
@@ -1257,42 +1217,11 @@ fun ChatScreen(
             }
         )
     } else null
-    LaunchedEffect(listState, feedWindow, isDshChat) {
-        val chatId = convKey
-        // older rows were asked for at this row count: none more is asked for until they came (the count changed), the
-        // list left the top part, or [FeedWindow.ASK_AGAIN_MS] passed. A fling to the top scrolls through many positions
-        // while one page loads; each asking again stacked page on page (Antigravity restarted its stream each time)
-        var askedAtTotal = -1
-        var askedAt = 0L
-        snapshotFlow { listState.firstVisibleItemIndex to listState.layoutInfo.totalItemsCount }.collect { (first, total) ->
-            if (total == 0 || first > FeedWindow.PREFETCH_ROWS) {
-                askedAtTotal = -1
-                // (left the top part before the older rows came: nothing to put back later)
-                if (first > FeedWindow.PREFETCH_ROWS * 3) feedWindow.dropAnchor()
-                return@collect
-            }
-            val now = android.os.SystemClock.uptimeMillis()
-            if (total == askedAtTotal && now - askedAt < FeedWindow.ASK_AGAIN_MS) {
-                // still waiting: if the list reached its top meanwhile, the row under the loader goes back in place
-                feedWindow.keepInPlace(listState)
-                return@collect
-            }
-            askedAtTotal = total
-            askedAt = now
-            if (feedWindow.hasAbove) {
-                feedWindow.olderStopped = false
-                feedWindow.loadEarlier(windowMessages, listState)
-            } else if (!isDshChat && viewModel.hasOlderToLoad(chatId)) {
-                // every loaded message has rows: the agent loads the next older part, unless the chat holds too much
-                // already (its loader row then says so)
-                feedWindow.olderStopped = FeedWindow.tooMuchLoaded(windowMessages)
-                if (!feedWindow.olderStopped) {
-                    feedWindow.keepInPlace(listState)
-                    viewModel.loadOlderMessages(chatId)
-                }
-            }
-        }
-    }
+    FeedPrefetch(
+        listState, feedWindow, messages, enabled = windowVisible,
+        hasOlder = { !isDshChat && viewModel.hasOlderToLoad(convKey) },
+        loadOlder = { viewModel.loadOlderMessages(convKey) },
+    )
 
     // The last row may be visible behind the composer. Only resume at the
     // actual scroll limit, which includes the list's measured bottom padding.
@@ -1446,19 +1375,6 @@ fun ChatScreen(
     val isRunningOrStreaming = isActivelyRunning || (lastMsg?.isStreaming == true) ||
         (teamDm?.finished == false && (teamDm.nativeId == null || lastMsg?.role == MessageRole.USER))
 
-    // memory stays bounded: a while after the end of an idle chat is on screen, the rows and the agent's messages go
-    // back to the chat's newest part (what was dropped is far above the screen; it loads again when scrolled to)
-    val trimIdle by rememberUpdatedState(!isRunningOrStreaming)
-    LaunchedEffect(listState, feedWindow) {
-        val chatId = convKey
-        snapshotFlow { isAtBottomState.value && trimIdle }.collectLatest { idleAtEnd ->
-            if (!idleAtEnd) return@collectLatest
-            delay(FeedWindow.TRIM_AFTER_MS)
-            feedWindow.shrink(windowMessages)
-            viewModel.trimOpenChat(chatId)
-        }
-    }
-
     // The end of a turn is one step: the working row stays until the reply's footer (tokens, actions) exists, then
     // the two cross-fade in place while the end of the chat stays pinned (no animated scroll afterwards)
     val lastIsAssistantWithText = lastMsg?.role == ai.antigem.domain.model.MessageRole.ASSISTANT && lastMsg.content.isNotEmpty()
@@ -1509,6 +1425,15 @@ fun ChatScreen(
     val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) ||
         (isDshChat && dshPending.isNotEmpty()) ||
         lastToolCalls.any { it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
+    FeedTrim(
+        listState, feedWindow, messages,
+        idle = {
+            !isRunningOrStreaming && !waitingForUser && !selectingText && !isLoadingConversation &&
+                !ChatTails.isShowing(convKey) && !expandedStepGroups.containsValue(true) &&
+                !ToolCallExpansionCache.expansionMap.containsValue(true)
+        },
+        trim = { viewModel.trimOpenChat(convKey) },
+    )
     val showWorkingRow = (isRunningOrStreaming || holdingTail) && !waitingForUser && !footerShown
 
     // Applied in the same layout pass as the new content (not a frame later), so the end of the chat (the working
@@ -2183,9 +2108,7 @@ fun ChatScreen(
                                         // replaces only the "@query" at the cursor: text after it stays. The path
                                         // is relative to the chat's project (the agent runs in it), not the whole
                                         // absolute one; one outside it (shouldn't happen) stays absolute.
-                                        val root = mentionProjectPath?.trimEnd('/').orEmpty()
-                                        val shown = if (root.isNotEmpty() && file.path.startsWith("$root/")) file.path.removePrefix("$root/") else file.path
-                                        val inserted = "@$shown "
+                                        val inserted = mentionText(file.path, mentionProjectPath)
                                         inputState.edit {
                                             if (atIndex in 0..atEnd && atEnd <= length) {
                                                 replace(atIndex, atEnd, inserted)
@@ -3171,18 +3094,28 @@ fun ChatScreen(
                             listState = listState,
                             modifier = Modifier.fillMaxSize()
                         ) {
-                        LazyColumn(
+                        WindowedChatFeed(
+                            rows = feedItems,
                             state = listState,
                             modifier = Modifier.fillMaxSize().then(edges.listModifier()).then(chatBounce.modifier),
                             contentPadding = edges.contentPadding,
                             userScrollEnabled = chatBounce.userScrollEnabled,
-                            overscrollEffect = chatBounce.overscrollEffect
-                        ) {
-                            itemsIndexed(
-                                items = feedItems,
-                                key = { _, row -> row.key },
-                                contentType = { _, row -> row.contentType }
-                            ) { index, feedItem ->
+                            overscrollEffect = chatBounce.overscrollEffect,
+                            afterRows = {
+                                if (showWorkingRow) {
+                                    item(key = "working_spinner", contentType = "working_spinner") {
+                                        ai.antigem.ui.components.AgentWorkingSpinner(
+                                            color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else ai.antigem.ui.components.AgyAccent,
+                                            compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
+                                            // "Clauding" only in Claude chats
+                                            claude = isClaudeChat,
+                                            // leaves in the frame the reply's footer arrives, which fades in in its place
+                                            modifier = Modifier.animateItem(fadeInSpec = tween(180), placementSpec = null, fadeOutSpec = null)
+                                        )
+                                    }
+                                }
+                            }
+                        ) { index, feedItem ->
                                 val previous = feedItems.getOrNull(index - 1)
                                 val next = feedItems.getOrNull(index + 1)
                                 val arrival = when (feedItem) {
@@ -3401,25 +3334,6 @@ fun ChatScreen(
                                     }
                                 }
                                 }
-                            }
-
-                            if (showWorkingRow) {
-                                item(key = "working_spinner", contentType = "working_spinner") {
-                                    ai.antigem.ui.components.AgentWorkingSpinner(
-                                        color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else ai.antigem.ui.components.AgyAccent,
-                                        compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
-                                        // "Clauding" only in Claude chats
-                                        claude = isClaudeChat,
-                                        // leaves in the frame the reply's footer arrives, which fades in in its place
-                                        modifier = Modifier.animateItem(fadeInSpec = tween(180), placementSpec = null, fadeOutSpec = null)
-                                    )
-                                }
-                            }
-
-                            // Stable scroll target. The viewport padding provides the clearance.
-                            item(key = "bottom_anchor") {
-                                Spacer(modifier = Modifier.height(1.dp))
-                            }
                         }
                         }
                 }
@@ -4439,34 +4353,13 @@ fun ChatToastBanner(
 enum class MessageActionType { EDIT, RETRY }
 data class PendingMessageAction(val type: MessageActionType, val message: ChatMessage)
 
-/** A `/command` being typed (no space after it yet): where its `/` is, the text after it, and whether only blanks precede it. */
-private data class SlashTrigger(val index: Int, val query: String, val nothingBefore: Boolean)
-
-/** An `@file` mention being typed at the cursor (no space in it yet): where its `@` is, where it ends (the cursor) and
- * the text between. */
-private data class MentionTrigger(val index: Int, val end: Int, val query: String)
-
 /**
  * A file link from a chat as a full path: a relative one ([Foo.kt](src/Foo.kt), as VS Code chats write them) is a file
  * in the chat's project folder (on the phone, or on the PC / server the bridge runs on). A Windows one (`/c:/x` once
  * `file://` is cut off, or `c:\x`) becomes `c:/x`, which the bridge on Windows reads (`/c:/x` it takes as relative).
  */
-internal fun resolveChatFileLink(path: String, workspaceUri: String?): String {
-    if (ai.antigem.data.remote.HostFileUri.isWindowsPath(path)) return ai.antigem.data.remote.HostFileUri.toPath(path)
-    if (path.startsWith("/") || path.isBlank()) return path
-    val base = workspaceUri?.let { ai.antigem.data.remote.HostFileUri.toPath(it) }?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return path
-    // a Windows project: its drive (`c:`) stays in front, and a `\` in the link is a separator too
-    val drive = base.takeIf { ai.antigem.data.remote.HostFileUri.isWindowsPath(it) }?.substringBefore('/')
-    val parts = ArrayDeque((if (drive != null) base.removePrefix(drive) else base).split('/').filter { it.isNotEmpty() })
-    for (seg in if (drive != null) path.split('/', '\\') else path.split('/')) {
-        when (seg) {
-            "", "." -> {}
-            ".." -> if (parts.isNotEmpty()) parts.removeLast()
-            else -> parts.addLast(seg)
-        }
-    }
-    return (drive ?: "") + "/" + parts.joinToString("/")
-}
+internal fun resolveChatFileLink(path: String, workspaceUri: String?): String =
+    ai.antigem.ui.components.resolveWorkspaceFileLink(path, workspaceUri)
 
 /**
  * The chat's item keys → places, for its text selection: built on the first lookup after the feed changed (so only while

@@ -55,22 +55,13 @@ object AttachedFiles {
     }
 
     /** Every file listed in [text]. */
-    fun parse(text: String): List<Ref> {
-        if (!text.contains("<attached-files>")) return emptyList()
-        return BLOCK.findAll(text).flatMap { it.groupValues[1].lines() }.mapNotNull { line ->
-            LINE.find(line.trim())?.let { m ->
-                val path = m.groupValues[1].ifBlank { m.groupValues[2] }
-                Ref(path, m.groupValues[3].trim(), m.groupValues[4].toLongOrNull() ?: 0, m.groupValues[5].contains(ORIGINAL_NOTE))
-            }
-        }.toList()
+    fun parse(text: String): List<Ref> = ai.antigem.data.agent.AttachedFileBlocks.parse(text).map {
+        Ref(it.path, it.mimeType, it.size, it.originalOfImage)
     }
 
     /** [text] without its file lists, and the files to show as cards (an image's original is already shown as the image). */
-    fun extract(text: String, idPrefix: String): Pair<String, List<ChatAttachment>> {
-        if (!text.contains("<attached-files>")) return text to emptyList()
-        val cards = parse(text).filter { !it.originalOfImage }.mapIndexed { i, r -> toChatAttachment(r, "${idPrefix}_file_$i") }
-        return BLOCK.replace(text, "\n\n").trim() to cards
-    }
+    fun extract(text: String, idPrefix: String): Pair<String, List<ChatAttachment>> =
+        ai.antigem.data.agent.AttachedFileBlocks.extract(text, idPrefix, FileExplorerApi::rawUrl)
 
     fun toChatAttachment(ref: Ref, id: String) = ChatAttachment(
         id = id,

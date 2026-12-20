@@ -1,10 +1,13 @@
 package ai.antigem.ui.components
 
 import ai.antigem.theme.AppColors
-import ai.antigem.theme.ModernUi
+import ai.antigem.theme.LocalUiSurfaceConfig
+import ai.antigem.ui.foundation.LocalReducedMotion
+import ai.antigem.ui.foundation.LocalUiPopupDelegate
+import ai.antigem.ui.foundation.LocalUiWindowChrome
+import ai.antigem.ui.foundation.UiBackHandler
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
@@ -101,7 +104,7 @@ private fun MenuWindow(content: @Composable (Rect) -> Unit) {
         }
     }
     val outer = LocalWindowComponentFrame.current
-    val safe = WindowInsets.safeDrawing
+    val safe = LocalUiWindowChrome.current.safeDrawingInsets
     val frame = remember(outer, safe) {
         WindowComponentFrame(
             insets = outer?.insets?.union(safe) ?: safe,
@@ -204,7 +207,7 @@ internal fun ChatDropdownMenu(
 ) {
     val host = LocalChatOverlays.current
     if (host == null) {
-        AppDropdownMenu(expanded, onDismissRequest, modifier = Modifier.sizeIn(maxWidth = maxWidth, maxHeight = maxHeight), content = content)
+        LocalUiPopupDelegate.current.FallbackDropdownMenu(expanded, onDismissRequest, maxWidth, maxHeight, content)
         return
     }
     val retained = remember(anchor) { mutableStateOf<ChatMenuEntry?>(null) }
@@ -293,7 +296,11 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
         ) {
             MenuWindow { safeArea ->
                 val bounds = hostBounds.intersect(safeArea)
-                if (overlayReady(dismissIme = keyboard && entry.kind == ChatMenuKind.Actions, onDismissRequest = entry.dismiss) && !bounds.isEmpty) {
+                val ready = LocalUiPopupDelegate.current.overlayReady(
+                    dismissIme = keyboard && entry.kind == ChatMenuKind.Actions,
+                    onDismissRequest = entry.dismiss
+                )
+                if (ready && !bounds.isEmpty) {
                     LaunchedEffect(entry) { if (entry.requested) entry.shown = true }
                     val density = LocalDensity.current
                     val origin = if (entry.valueRow && !anchor.value.isEmpty) anchor.value else rect
@@ -371,16 +378,18 @@ private fun BoxScope.AnchoredMenu(
     scene: ChatBackdrop?,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    BackHandler(entry.shown, entry.dismiss)
+    UiBackHandler(entry.shown, entry.dismiss)
     val direction = LocalLayoutDirection.current
     val shape = RoundedCornerShape(24.dp)
     val limit = if (compact && entry.kind != ChatMenuKind.History) with(LocalDensity.current) {
         (bounds.height.toDp() - 16.dp).coerceIn(0.dp, entry.maxHeight)
     } else height
-    val motion = ModernUi.menuMotion && ModernUi.motionSupported &&
+    val surfaceConfig = LocalUiSurfaceConfig.current
+    val reducedMotion = LocalReducedMotion.current
+    val motion = surfaceConfig.menuMotion && surfaceConfig.motionSupported && !reducedMotion &&
         (rememberCoroutineScope().coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor ?: 1f) > 0f
     val paint = if (scene == null) Modifier.shadow(8.dp, shape).clip(shape).background(AppColors.card.copy(alpha = 1f))
-        else Modifier.livePanel(scene, shape, popup = true).clip(shape)
+        else Modifier.uiGlassPanel(scene, shape, popup = true).clip(shape)
     AnimatedVisibility(
         visible = entry.shown,
         enter = EnterTransition.None,

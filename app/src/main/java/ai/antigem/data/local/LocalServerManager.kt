@@ -1,5 +1,6 @@
 package ai.antigem.data.local
 
+import ai.antigem.data.devicelink.*
 import android.content.Context
 import android.os.Environment
 import android.util.Log
@@ -127,6 +128,58 @@ object LocalServerManager {
 
     /** Unpacks the IDE bridge (and the helper scripts) after an app update. Also called by TermuxRelocation: the bridge holds the fast .deb relocator its hooks run. */
     private val bridgeUnpackLock = Any()
+
+    @Volatile private var linkWindow: Job? = null
+    private var cachedLinkBridge: File? = null
+
+    // Explicit UI lease only. Never run the Termux installer, shell, Downloads copy or chroot here.
+    internal suspend fun <T> withDeviceLink(
+        context: Context, binding: LinkBinding, port: Int, bind: String, current: () -> Boolean, use: suspend LinkSession.() -> T,
+    ): T {
+        val app = context.applicationContext
+        val window = currentCoroutineContext().job
+        return try {
+            LinkOwner.bind(binding, current, {
+                linkWindow = window
+                if (ChrootManager.isActive(app)) throw LinkFailure(LinkFault.UNSUPPORTED)
+                if (activeJob?.isActive == true || _serverSession.value?.isExited?.value == false ||
+                    _status.value is LocalServerStatus.Starting || _status.value is LocalServerStatus.Running
+                ) throw LinkFailure(LinkFault.BUSY)
+                val state = File(app.noBackupFilesDir, "device-link")
+                // Same compressed bridge as the normal launcher. Avoid a writable shell prefix.
+                val binary = cachedLinkBridge?.takeIf { it.isFile && it.canExecute() }
+                    ?: extractLinkBridge(app, window).also { cachedLinkBridge = it }
+                window.ensureActive()
+                LinkLaunch(binary, state, port, bind).start(binding)
+            }, use)
+        } finally {
+            if (linkWindow === window) linkWindow = null
+        }
+    }
+
+    private fun extractLinkBridge(app: Context, window: Job): File {
+        val dir = File(app.codeCacheDir, "device-link")
+        if (!dir.isDirectory && !dir.mkdirs()) throw LinkFailure(LinkFault.UNAVAILABLE)
+        val binary = File(dir, "agy_ide_bridge")
+        val temp = File.createTempFile("bridge", ".tmp", dir)
+        try {
+            openBinAsset(app, BRIDGE_ASSET).use { input ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        window.ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (!temp.setExecutable(true, true) || !temp.renameTo(binary)) throw LinkFailure(LinkFault.UNAVAILABLE)
+            return binary
+        } finally {
+            temp.delete()
+        }
+    }
 
     internal fun ensureBridgeBinary(context: Context) = synchronized(bridgeUnpackLock) { unpackBridgeIfNeeded(context) }
 
@@ -392,6 +445,7 @@ object LocalServerManager {
             ai.antigem.data.remote.RemoteServerManager.start(context, forceRestart)
             return
         }
+        linkWindow?.cancel()
         if (hasServerScript(context)) {
             hasInitialAutoStarted = true
         }

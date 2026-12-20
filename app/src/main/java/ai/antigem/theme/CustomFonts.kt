@@ -7,25 +7,28 @@ import android.graphics.Typeface
 import android.net.Uri
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.res.ResourcesCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 
-internal enum class FontTarget(val key: String, val fixedWidth: Boolean = false) {
-    APP("app"), CHAT("chat"), TERMINAL("terminal", true), EDITOR("editor", true)
+internal val AndroidChatMono by lazy {
+    FontFamily(
+        Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+        Font(R.font.jetbrains_mono_bold, FontWeight.Bold)
+    )
 }
-
-internal enum class FontOption { DEFAULT, SERIF, MONO, JETBRAINS, FILE }
 
 internal class SelectedFont(val option: FontOption, val face: Typeface) {
     val family = when (option) {
         FontOption.DEFAULT -> FontFamily.Default
         FontOption.MONO -> FontFamily.Monospace
         FontOption.SERIF -> FontFamily.Serif
-        FontOption.JETBRAINS -> ChatMono
+        FontOption.JETBRAINS -> AndroidChatMono
         FontOption.FILE -> FontFamily(face)
     }
 }
@@ -42,6 +45,13 @@ internal object CustomFonts {
     private lateinit var app: Context
     private lateinit var prefs: SharedPreferences
     private var jetBrains: SelectedFont? = null
+    private var bound = false
+
+    fun bindThemeFonts() {
+        if (bound) return
+        bound = true
+        ThemeFonts.bind(app = { appFamily }, chat = { chatFamily }, mono = AndroidChatMono)
+    }
 
     val appFamily get() = current(FontTarget.APP).family
     val chatFamily get() = current(FontTarget.CHAT).family
@@ -61,6 +71,7 @@ internal object CustomFonts {
     private fun file(target: FontTarget) = File(app.filesDir, "fonts/${target.key}.ttf")
 
     fun init(context: Context) {
+        bindThemeFonts()
         app = context.applicationContext
         prefs = app.getSharedPreferences("appearance_fonts", Context.MODE_PRIVATE)
         for (target in FontTarget.entries) {

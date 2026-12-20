@@ -411,12 +411,6 @@ class ClaudeBridgeClient(
     }.buffer(Channel.UNLIMITED)
 }
 
-/** Nothing answered at the bridge address (not running yet, stopped, or unreachable). */
-fun Throwable.isBridgeUnreachable(): Boolean =
-    this is java.net.ConnectException || this is java.net.NoRouteToHostException || this is java.net.UnknownHostException ||
-        // OkHttp reports a connect timeout as SocketTimeoutException("failed to connect …")
-        (this is java.net.SocketTimeoutException && message.orEmpty().contains("connect", ignoreCase = true))
-
 /**
  * The app has just started (or the local server is starting): an unreachable bridge is expected for a few seconds,
  * so callers wait and retry instead of reporting it offline. Like AGY's start-up grace period.

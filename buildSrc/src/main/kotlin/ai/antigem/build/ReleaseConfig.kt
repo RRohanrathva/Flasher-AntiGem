@@ -49,6 +49,9 @@ class ReleaseConfig(project: Project) {
     }
 }
 
+/** Desktop checks the compatible bridge without applying Android packaging policy. */
+fun bridgeVersion(file: File): String = activeRelease(file).name
+
 private data class Release(val code: Int, val name: String, val channel: String)
 
 /** All builds use the highest code. Installed apps independently restrict which channels they follow. */

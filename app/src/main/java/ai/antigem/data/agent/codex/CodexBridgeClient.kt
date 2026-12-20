@@ -1,14 +1,12 @@
 package ai.antigem.data.agent.codex
 
 import ai.antigem.data.memory.memoryPage
-import ai.antigem.ui.chat.ChatPerf
 import ai.antigem.data.agent.opencode.bool
 import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
 import ai.antigem.data.agent.opencode.obj
 import ai.antigem.data.agent.opencode.str
-import ai.antigem.data.preferences.AuthPreferences
-import ai.antigem.data.remote.AgyBridgeService
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -25,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -86,23 +85,37 @@ sealed class CodexSocketEvent {
     data class Closed(val error: String?, val disabled: Boolean = false, val outdated: Boolean = false) : CodexSocketEvent()
 }
 
+/** Platform-owned HTTP/WebSocket clients and base URL for one bridge generation. */
+interface CodexBridgeTransport {
+    val httpClient: OkHttpClient
+    val wsClient: OkHttpClient
+    fun baseHttpUrl(): String
+    fun openWebSocket(request: Request, listener: WebSocketListener): WebSocket = wsClient.newWebSocket(request, listener)
+    val perfEnabled: Boolean get() = false
+    fun perfNet(what: String, size: Long, fetchMs: Long, decodeMs: Long) {}
+}
+
 /**
  * Talks to the bridge's `/api/codex/` endpoints. The bridge runs one `codex app-server` (OpenAI's JSON-RPC protocol,
  * the one the VSCode extension speaks) for every Codex chat: [rpc] calls one of its methods, [events] follows every
  * notification and request it sends, and [reply] answers a request (approval, question).
  */
-class CodexBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.instance) {
+class CodexBridgeClient(
+    private val transport: CodexBridgeTransport,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) {
     private val jsonType = "application/json".toMediaType()
 
-    private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/codex" + path
+    private fun url(path: String) = transport.baseHttpUrl().trimEnd('/') + "/api/codex" + path
 
     /** A cold app-server start can take a while on a phone (the bridge waits up to 45 s). */
-    private val client by lazy { bridge.client.newBuilder().readTimeout(150, TimeUnit.SECONDS).build() }
+    private val client by lazy { transport.httpClient.newBuilder().readTimeout(150, TimeUnit.SECONDS).build() }
 
-    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+    private suspend fun execute(request: Request): String = withContext(ioDispatcher) {
         client.newCall(request).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+            if (resp.code == 401 || resp.code == 403) error("Unauthorized (HTTP ${resp.code})")
             if (resp.code == 404 && !isJson) throw CodexUnavailableException("This server has no Codex support yet. Update and restart the server.", outdated = true)
             if (resp.code == 503 && text.contains("\"disabled\":true")) {
                 throw CodexUnavailableException("The server was started with Codex turned off. Restart it to use Codex.", disabled = true)
@@ -128,15 +141,15 @@ class CodexBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.
             put("params", params ?: JsonObject(emptyMap()))
             timeoutMs?.let { put("timeout_ms", it) }
         }
-        val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
+        val perfStart = if (transport.perfEnabled) System.nanoTime() else 0L
         // preview: big tool outputs of a history page come cut (read whole when a card is opened)
         val request = post(if (preview) "/rpc?preview=1" else "/rpc", body)
         val text = if (memory) "" else execute(request)
-        val perfFetched = if (ChatPerf.on) System.nanoTime() else 0L
+        val perfFetched = if (transport.perfEnabled) System.nanoTime() else 0L
         var size = text.length
         val o = if (memory) client.memoryPage<JsonObject>(request, CodexJson) { size = it.toInt() }
             else CodexJson.parseToJsonElement(text).obj() ?: error("bad answer from the server")
-        if (ChatPerf.on) ChatPerf.net("codex $method", size.toLong(), (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
+        if (transport.perfEnabled) transport.perfNet("codex $method", size.toLong(), (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
         if (o.bool("success") != true) {
             throw CodexRpcException(
                 o.str("error")?.take(400) ?: "Codex did not answer",
@@ -185,7 +198,7 @@ class CodexBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.
                 close()
             }
         }
-        val ws = bridge.wsClient.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
+        val ws = transport.openWebSocket(Request.Builder().url(wsUrl).build(), listener)
         awaitClose { ws.close(1000, null) }
         // never drop a frame: a lost turn/completed would leave the chat running forever
     }.buffer(Channel.UNLIMITED)
@@ -325,7 +338,7 @@ class CodexBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.
             put("base64Data", JsonPrimitive(base64))
             if (projectPath.isNotBlank()) put("projectPath", JsonPrimitive(projectPath))
         }
-        val req = Request.Builder().url(AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/upload")
+        val req = Request.Builder().url(transport.baseHttpUrl().trimEnd('/') + "/api/upload")
             .post(CodexJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build()
         CodexJson.parseToJsonElement(execute(req)).obj().str("path") ?: error("the server did not save the file")
     }

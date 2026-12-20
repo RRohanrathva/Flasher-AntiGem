@@ -56,36 +56,16 @@ import java.io.File
 import java.security.MessageDigest
 import ai.antigem.i18n.L
 
-/** The STEM blocks a fenced code block can be (by its language), each drawn from the downloaded bundle. */
-enum class StemKind(val component: RenderComponent, val label: String, val lang: String, val interactive: Boolean) {
-    SMILES(RenderComponent.SMILES, "MOLECULE", "smiles", false),
-    FUNCTION_PLOT(RenderComponent.FUNCTION_PLOT, "FUNCTION PLOT", "functionplot", true),
-    JSXGRAPH(RenderComponent.JSXGRAPH, "GEOMETRY", "jsxgraph", true),
-    MATTER(RenderComponent.MATTER, "SIMULATION", "matter", true),
-    TIKZ(RenderComponent.TIKZ, "TIKZ", "tikz", false);
-
-    companion object {
-        fun fromLang(lang: String): StemKind? = when (lang.trim().lowercase()) {
-            "smiles" -> SMILES
-            "functionplot", "function-plot", "function_plot" -> FUNCTION_PLOT
-            "jsxgraph" -> JSXGRAPH
-            "matter", "matterjs", "matter-js", "matter.js" -> MATTER
-            "tikz", "circuitikz", "tikzpicture" -> TIKZ
-            else -> null
-        }
-    }
-}
-
 /**
  * A STEM block in the chat: Diagram / Code tabs, copy, fullscreen (and restart for simulations). When its part is
- * switched off or the bundle isn't installed, it is an ordinary code block.
+ * switched off, the bundle isn't installed, or the block is still streaming, it is an ordinary code block.
  */
 @Composable
-fun StemBlockView(kind: StemKind, code: String, modifier: Modifier = Modifier) {
+fun StemBlockView(kind: StemKind, code: String, modifier: Modifier = Modifier, complete: Boolean = true) {
     val context = LocalContext.current
     remember { RenderBundle.init(context) }
     val active by RenderBundle.active.collectAsState()
-    if (kind.component !in active) {
+    if (!complete || kind.component !in active) {
         CodeBlock(code = code, language = kind.lang, modifier = modifier)
         return
     }

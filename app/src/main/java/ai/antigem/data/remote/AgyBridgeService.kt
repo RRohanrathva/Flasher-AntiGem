@@ -3,6 +3,8 @@ package ai.antigem.data.remote
 import android.util.Log
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.core.AgyCsrfManager
+import ai.antigem.data.remote.core.BridgeProtocol
+import ai.antigem.data.remote.core.TransportPolicy
 import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
@@ -106,11 +108,7 @@ sealed class AgyStreamEvent {
 }
 
 class AgyBridgeService(
-    val client: OkHttpClient = OkHttpClient.Builder().proxySelector(ai.antigem.data.remote.core.LocalDirectProxySelector)
-        .connectTimeout(if (AuthPreferences.isRemoteEndpoint()) 12 else 5, TimeUnit.SECONDS)
-        .readTimeout(if (AuthPreferences.isRemoteEndpoint()) 60 else 30, TimeUnit.SECONDS)
-        .writeTimeout(if (AuthPreferences.isRemoteEndpoint()) 60 else 30, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+    val client: OkHttpClient = TransportPolicy.bridge(AuthPreferences.isRemoteEndpoint())
         .addInterceptor { chain ->
             val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
@@ -133,19 +131,13 @@ class AgyBridgeService(
          * (bridges before that also serve /ws). [hubCsrf]: also send the AGY hub's CSRF value in hub_status.
          */
         fun wsEndpoint(base: String, hubCsrf: Boolean = false): String {
-            val root = base.substringBefore('?').trimEnd('/')
-            val url = if (root.endsWith("/ws")) root else "$root/ws"
-            return if (hubCsrf) "$url?hub_csrf=1" else url
+            return BridgeProtocol.wsEndpoint(base, hubCsrf)
         }
     }
 
     // Fast-failing client for health/status checks: 500ms on this phone, a network-grade budget for a remote server
     // (a TLS handshake over mobile data cannot finish in 500ms and would make a healthy server look offline)
-    val fastClient: OkHttpClient = OkHttpClient.Builder().proxySelector(ai.antigem.data.remote.core.LocalDirectProxySelector)
-        .connectTimeout(if (AuthPreferences.isRemoteEndpoint()) 8000 else 500, TimeUnit.MILLISECONDS)
-        .readTimeout(if (AuthPreferences.isRemoteEndpoint()) 10000 else 1000, TimeUnit.MILLISECONDS)
-        .writeTimeout(if (AuthPreferences.isRemoteEndpoint()) 10000 else 1000, TimeUnit.MILLISECONDS)
-        .retryOnConnectionFailure(false)
+    val fastClient: OkHttpClient = TransportPolicy.fast(AuthPreferences.isRemoteEndpoint())
         .addInterceptor { chain ->
             val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
@@ -161,12 +153,7 @@ class AgyBridgeService(
 
     // Dedicated WebSocket client for live bridge monitoring with 1s connect timeout and 1s heartbeat ping
     // (remote: 10s connect and a 15s heartbeat, so mobile-network hiccups reconnect instead of flapping Offline)
-    val wsClient: OkHttpClient = OkHttpClient.Builder().proxySelector(ai.antigem.data.remote.core.LocalDirectProxySelector)
-        .connectTimeout(if (AuthPreferences.isRemoteEndpoint()) 10000 else 1000, TimeUnit.MILLISECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(if (AuthPreferences.isRemoteEndpoint()) 10 else 3, TimeUnit.SECONDS)
-        .pingInterval(if (AuthPreferences.isRemoteEndpoint()) 15 else 1, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
+    val wsClient: OkHttpClient = TransportPolicy.monitor(AuthPreferences.isRemoteEndpoint())
         .addInterceptor { chain ->
             val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
@@ -445,7 +432,7 @@ class AgyBridgeService(
                     val body = response.body?.string() ?: "{}"
                     val json = JSONObject(body)
                     val hubObj = json.optJSONObject("hub")
-                    val st = hubObj?.optString("status", if (hubObj.optBoolean("active", false)) "online" else "stopped") ?: "stopped"
+                    val st = hubObj?.let(BridgeProtocol::status) ?: "stopped"
                     val p = java.net.URI(AuthPreferences.currentHubUrl).port.takeIf { it > 0 }?.toString() ?: ai.antigem.BuildConfig.HUB_PORT.toString()
                     val csrf = hubObj?.optString("csrf_token")?.takeIf { it.isNotBlank() }
                     val err = hubObj?.optString("error")?.takeIf { it.isNotBlank() }
@@ -905,17 +892,7 @@ class AgyBridgeService(
                     val body = response.body?.string() ?: "{}"
                     val json = JSONObject(body)
                     val arr = json.optJSONArray("projects") ?: JSONArray()
-                    val list = mutableListOf<AgyProjectSummary>()
-
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        list.add(
-                            AgyProjectSummary(
-                                name = obj.getString("name"),
-                                path = obj.getString("path")
-                            )
-                        )
-                    }
+                    val list = BridgeProtocol.projects(arr, ::AgyProjectSummary)
                     Result.success(list)
                 }
             } catch (e: Exception) {

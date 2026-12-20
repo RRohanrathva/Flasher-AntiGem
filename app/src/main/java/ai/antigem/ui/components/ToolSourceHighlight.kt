@@ -19,24 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
-// Some agents send a path, others just the filename and an optional range.
-// Unknown extensions use the same general tokenizer as unlabelled code fences.
-internal fun ToolCall.readLanguage(): String? {
-    if (toolType != ToolType.VIEW_FILE || images.isNotEmpty() || detailPending ||
-        status == "FAILED" || status == "TERMINATED" || status == "REJECTED" ||
-        status == "PENDING_APPROVAL" || (exitCode != null && exitCode != 0)) return null
-    val name = (filePath?.takeIf { it.isNotBlank() } ?: command.replace(LINE_RANGE, ""))
-        .substringAfterLast('/').substringBefore('?').substringBefore('#').trim().lowercase()
-    return when (val ext = name.substringAfterLast('.', name)) {
-        "mjs", "cjs" -> "js"
-        "mts", "cts" -> "ts"
-        "kts" -> "kt"
-        "pyi", "pyw" -> "py"
-        "zsh", "fish" -> "sh"
-        else -> ext
-    }
-}
-
 // Tokenize the original code before adding line numbers. The visible string and
 // gutter width stay identical to numberLines(), including a final empty line.
 private fun AnnotatedString.withLineNumbers(first: Int): AnnotatedString {

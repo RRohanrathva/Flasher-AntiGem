@@ -5,10 +5,6 @@ import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.Conversation
 import ai.antigem.domain.model.MessageRole
 
-/** Conversation and transcript changes reach Compose independently. Backends emit one chat per list. */
-internal fun List<ChatMessage>.forConversation(id: String?): List<ChatMessage> =
-    if (isEmpty() || (first().conversationId == id && last().conversationId == id)) this else emptyList()
-
 /** The native feed is still empty while the first message is being sent by Teams. */
 internal fun Conversation.isEmptyDraft(messages: List<ChatMessage>, pending: TeamDmHandoff?): Boolean =
     title == "New Chat" && pending?.owns(this) != true && messages.forConversation(id).isEmpty()

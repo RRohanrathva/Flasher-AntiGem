@@ -23,9 +23,9 @@ class ChatRenderingTest {
 
     @Test fun messagesUseSystemAndChatScaleRegardlessOfTheAppliedAppSize() {
         for (system in listOf(.9f, 1f, 1.5f)) {
-            for (app in listOf(AppFontScale.MIN, 1f, AppFontScale.MAX)) {
-                for (chat in listOf(.8f, 1f, 1.6f)) {
-                    assertEquals(system * chat, AppFontScale.forMessages(system * app, app, chat), .0001f)
+            for (app in listOf(FontScaleDefaults.APP_MIN, 1f, FontScaleDefaults.APP_MAX)) {
+                for (chat in listOf(.8f, 1f, FontScaleDefaults.CHAT_MAX)) {
+                    assertEquals(system * chat, FontScaleDefaults.forMessages(system * app, app, chat), .0001f)
                 }
             }
         }

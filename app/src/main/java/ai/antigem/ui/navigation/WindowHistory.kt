@@ -10,8 +10,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-internal data class ChatTarget(val id: String, val agent: AgentKind, val team: String? = null)
-
 /** The pane is the drawing behind a Settings visit. It does not own input until revealed. */
 internal class WindowVisit(
     val id: Long,

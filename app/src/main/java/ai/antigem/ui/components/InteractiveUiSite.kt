@@ -129,15 +129,6 @@ internal fun siteMime(name: String): String {
     return if (text) "$type; charset=utf-8" else type
 }
 
-/** The code language for a file's Code tab. */
-internal fun siteLanguage(name: String): String = when (val ext = name.substringAfterLast('.', "").lowercase()) {
-    "htm" -> "html"
-    "js", "mjs", "cjs" -> "javascript"
-    "svg" -> "xml"
-    "md" -> "markdown"
-    else -> ext
-}
-
 private fun charsetOf(type: String): String? =
     Regex("charset=([^;]+)", RegexOption.IGNORE_CASE).find(type)?.groupValues?.get(1)?.trim()
 

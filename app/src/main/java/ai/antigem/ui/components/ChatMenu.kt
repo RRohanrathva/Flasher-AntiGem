@@ -1,6 +1,6 @@
 package ai.antigem.ui.components
 
-import androidx.compose.ui.platform.LocalConfiguration
+import ai.antigem.ui.foundation.LocalUiWindowChrome
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.semantics.selected
@@ -39,7 +39,7 @@ internal fun ChatContextMenu(
         onDismissRequest = onDismiss,
         visual = { Text(title, maxLines = 1, modifier = Modifier.padding(horizontal = 12.dp)) }
     ) {
-        val showAgent = LocalConfiguration.current.screenHeightDp >= 300
+        val showAgent = LocalUiWindowChrome.current.windowDpSize.height >= 300.dp
         // The pressed row supplies the title. In short windows give the space to the actions.
         if (showAgent) {
             Row(

@@ -110,8 +110,8 @@ internal fun ChatHeader(
         val (visible, hidden, compact) = headerLayout(shortcuts, floating, telemetry, maxWidth, minimumCenter, LocalTalkBackOn.current)
         val compactActions = compact && (canChooseProject || showStatus || awakeReasons != null)
 
-        Layout(
-            content = {
+        ChatHeaderFrame(
+            start = {
                 Box {
                     if (onBack != null) {
                         ChatSymbolButton(MiuixIcons.Symbol.ChevronBackward, L.common.back, onBack, backdrop)
@@ -121,6 +121,8 @@ internal fun ChatHeader(
                         }
                     }
                 }
+            },
+            end = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     visible.forEach { id ->
                         key(id) {
@@ -145,6 +147,8 @@ internal fun ChatHeader(
                         }
                     }
                 }
+            },
+            center = {
                 Column(
                     Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -160,21 +164,8 @@ internal fun ChatHeader(
                         onOpenServerLogs = onLogs, onRestartServer = { LocalServerManager.restartServer(context) }
                     )
                 }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { (start, end, center), constraints ->
-            val loose = constraints.copy(minWidth = 0, minHeight = 0)
-            val left = start.measure(loose)
-            val right = end.measure(loose)
-            val margin = maxOf(left.width, right.width) + ChatTitleGap.roundToPx()
-            val middle = center.measure(loose.copy(maxWidth = (constraints.maxWidth - 2 * margin).coerceAtLeast(0)))
-            val height = maxOf(60.dp.roundToPx(), left.height, right.height, middle.height).coerceAtMost(constraints.maxHeight)
-            layout(constraints.maxWidth, height) {
-                left.placeRelative(0, (height - left.height) / 2)
-                right.placeRelative(constraints.maxWidth - right.width, (height - right.height) / 2)
-                middle.placeRelative((constraints.maxWidth - middle.width) / 2, (height - middle.height) / 2)
             }
-        }
+        )
         ChatHeaderActionsMenu(
             anchor = more, conv = menuTarget, expanded = menuOpen, onDismiss = { menuOpen = false },
             singleAction = menuTarget == null && hidden.size == 1 && !compactActions,
@@ -353,33 +344,4 @@ private fun ProjectLine(
             )
         }
     }
-}
-
-internal fun eligibleHeaderItems(items: List<String>, notes: Boolean, files: Boolean, floating: Boolean) =
-    items.filter {
-        when (it) {
-            "newchat", "ide", "terminal", "browser" -> true
-            "notes" -> notes
-            "files" -> files
-            "run" -> !floating
-            else -> false
-        }
-    }
-
-internal data class HeaderLayout(val visible: List<String>, val hidden: List<String>, val compact: Boolean)
-
-internal fun headerLayout(shortcuts: List<String>, floating: Boolean, telemetry: Boolean,
-    maxWidth: androidx.compose.ui.unit.Dp, minimumCenter: androidx.compose.ui.unit.Dp, talkBack: Boolean): HeaderLayout {
-    val space = (maxWidth - minimumCenter) / 2 - ChatTitleGap
-    val compact = space < ChatActionSlot || talkBack
-    // Reserve More at the end. Only an ordered shortcut may take the other slot.
-    val ordered = shortcuts.filterNot { it == "more" }.distinct()
-    val direct = if (space >= ChatActionSlot * 2) ordered.firstOrNull() else null
-    val hidden = buildList {
-        if ("newchat" !in ordered) add("newchat")
-        addAll(ordered.filterNot { it == direct })
-        if (floating) addAll(listOf("minimize", "fullscreen"))
-        if (telemetry) add("telemetry")
-    }
-    return HeaderLayout(listOfNotNull(direct, "more"), hidden, compact)
 }

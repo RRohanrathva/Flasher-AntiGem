@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import ai.antigem.i18n.L
 
 @Immutable
-sealed class ChatFeedItem(val key: String, val contentType: String) {
+sealed class ChatFeedItem(override val key: String, override val contentType: String) : FeedRow {
     @Immutable
     data class Summary(val message: ChatMessage) : ChatFeedItem("summary_${message.id}", "SUMMARY")
     @Immutable
@@ -35,7 +35,7 @@ sealed class ChatFeedItem(val key: String, val contentType: String) {
      * comes near it, so it is seen only on a fast fling to the top.
      */
     @Immutable
-    data object OlderLoader : ChatFeedItem("older_loader", "OLDER_LOADER")
+    data object OlderLoader : ChatFeedItem(OLDER_LOADER_KEY, "OLDER_LOADER")
     /** A wavy-line divider with a label: a new day, or a model switch. */
     @Immutable
     data class Divider(val id: String, val label: String) : ChatFeedItem("divider_$id", "DIVIDER")

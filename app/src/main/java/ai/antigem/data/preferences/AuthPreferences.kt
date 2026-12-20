@@ -1,5 +1,6 @@
 package ai.antigem.data.preferences
 
+import ai.antigem.data.remote.core.BridgeProtocol
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
@@ -187,13 +188,13 @@ class AuthPreferences(private val context: Context) {
         /** Codex: the Termux package (`pkg install codex`). */
         const val DEFAULT_CODEX_BINARY_PATH = "~/../usr/bin/codex"
 
-        const val TOKEN_PREFIX = "x-ag"
-        const val TOKEN_SUFFIX = "_9qx"
-        const val TOKEN_LENGTH = 12
+        const val TOKEN_PREFIX = BridgeProtocol.PREFIX
+        const val TOKEN_SUFFIX = BridgeProtocol.SUFFIX
+        const val TOKEN_LENGTH = BridgeProtocol.TOKEN_LENGTH
 
         fun buildFramedHeader(token: String): String {
             val clean = token.trim().take(TOKEN_LENGTH).padEnd(TOKEN_LENGTH, '0')
-            return "$TOKEN_PREFIX$clean$TOKEN_SUFFIX"
+            return BridgeProtocol.framedHeader(clean)
         }
 
         private const val TOKEN_CHARSET = "0123456789abcdefghijklmnopqrstuvwxyz"

@@ -1,10 +1,7 @@
 package ai.antigem.data.remote.core
 
 import ai.antigem.data.preferences.AuthPreferences
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 
 /**
  * Shared singleton OkHttpClient provider for gRPC-Web and Wire transport.
@@ -15,12 +12,6 @@ object AgyOkHttpClient {
     private const val CSRF_WAIT_MS = 10_000L
 
     val client: OkHttpClient by lazy {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 256
-            maxRequestsPerHost = 256
-        }
-        val connectionPool = ConnectionPool(32, 5, TimeUnit.MINUTES)
-
         // A hub on this phone (or an http:// address) speaks HTTP/2 without TLS ("prior knowledge"). A hub behind
         // nginx/Apache on https:// negotiates HTTP/2 through TLS (ALPN) like any web server, so it needs the
         // normal protocol list. OkHttp does not allow mixing the two.
@@ -28,19 +19,7 @@ object AgyOkHttpClient {
         val hubIsTls = hubUrl0.startsWith("https://", ignoreCase = true)
         val hubIsRemote = !AuthPreferences.isLoopbackHost(AuthPreferences.hostOf(hubUrl0))
 
-        val builder = OkHttpClient.Builder().proxySelector(ai.antigem.data.remote.core.LocalDirectProxySelector)
-            .dispatcher(dispatcher)
-            .connectionPool(connectionPool)
-            .protocols(
-                if (hubIsTls) listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1)
-                else listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE)
-            )
-            // keeps the long gRPC streams alive across NATs, proxies and mobile networks
-            .pingInterval(if (hubIsRemote) 25 else 0, TimeUnit.SECONDS)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS) // Indefinite read timeout for streaming
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+        val builder = TransportPolicy.hub(hubIsTls, hubIsRemote)
 
         if (ai.antigem.data.remote.inspector.NetworkInspectorManager.isEnabled) {
             builder.addInterceptor(ai.antigem.data.remote.inspector.NetworkInspectorInterceptor("AGY Daemon (gRPC)"))

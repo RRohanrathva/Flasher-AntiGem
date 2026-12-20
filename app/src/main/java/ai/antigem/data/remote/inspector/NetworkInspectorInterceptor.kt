@@ -27,7 +27,7 @@ class NetworkInspectorInterceptor(
         val request = chain.request()
         val startTime = System.currentTimeMillis()
         val logId = UUID.randomUUID().toString()
-        val url = request.url.toString()
+        val url = request.url.newBuilder().username("").password("").query(null).fragment(null).build().toString()
         val path = request.url.encodedPath
 
         val isGrpc = request.header("X-Grpc-Web") != null ||
@@ -61,7 +61,7 @@ class NetworkInspectorInterceptor(
         } catch (e: Exception) {
             val duration = System.currentTimeMillis() - startTime
             try {
-                NetworkInspectorManager.recordError(logId, e.message ?: e.toString(), duration)
+                NetworkInspectorManager.recordError(logId, e.javaClass.simpleName, duration)
             } catch (_: Exception) {}
             throw e
         }
@@ -99,7 +99,7 @@ class NetworkInspectorInterceptor(
                             hasFinished = true
                             val streamDuration = System.currentTimeMillis() - startTime
                             try {
-                                NetworkInspectorManager.recordError(logId, e.message ?: e.toString(), streamDuration)
+                                NetworkInspectorManager.recordError(logId, e.javaClass.simpleName, streamDuration)
                             } catch (_: Exception) {}
                         }
                         throw e
@@ -153,11 +153,17 @@ class NetworkInspectorInterceptor(
         return response
     }
 
+    private companion object {
+        val safeHeaders = setOf("content-type", "content-length", "content-encoding", "accept", "grpc-status")
+    }
+
     private fun headersToMap(headers: Headers): Map<String, String> {
         val map = mutableMapOf<String, String>()
         for (i in 0 until headers.size) {
             val name = headers.name(i)
-            val value = headers.value(i)
+            // Even the name of a framed header contains a credential.
+            if (name.lowercase() !in safeHeaders) continue
+            val value = headers.value(i).take(128)
             map[name] = value
         }
         return map

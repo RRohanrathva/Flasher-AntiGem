@@ -17,6 +17,7 @@ class MessageQueueManagerTest {
     private val sent = mutableListOf<QueueDelivery>()
     private var saves = emptyList<ChatQueue>()
     private var settings = QueueSettings()
+    private var unreadable = false
     private var fail = false
     private var readMs = 0L
     private var errors = 0
@@ -26,7 +27,7 @@ class MessageQueueManagerTest {
     private val disk = object : QueueStorage {
         override fun settings() = settings
         override fun configure(settings: QueueSettings) { this@MessageQueueManagerTest.settings = settings }
-        override suspend fun load() = saves
+        override suspend fun load() = if (unreadable) throw IOException() else saves
         override suspend fun save(queues: List<ChatQueue>, persist: Boolean): List<PendingMessage> {
             if (fail) throw IOException()
             saves = if (persist) queues else emptyList()
@@ -402,5 +403,27 @@ class MessageQueueManagerTest {
         m.editing(null)
         tick()
         assertEquals("keep", sent.single().message.text)
+    }
+
+    @Test fun unreadableIndexIsNeverReplacedWithAnEmptyQueue() = runTest {
+        val original = ChatQueue(a, listOf(PendingMessage("keep", emptyList())))
+        saves = listOf(original)
+        unreadable = true
+        val m = manager()
+        m.configure(settings.copy(automatic = false))
+        assertEquals(QueueDecision.FULL, m.enqueueIfNeeded("new", emptyList()))
+        tick()
+        assertEquals(1, errors)
+        assertEquals(listOf(original), saves)
+    }
+
+    @Test fun unconfirmedPauseSurvivesAnotherRestartAndLateFinish() = runTest {
+        val item = PendingMessage("review", emptyList())
+        saves = listOf(ChatQueue(a, listOf(item), paused = QueuePause.UNCONFIRMED))
+        val m = manager()
+        m.finish()
+        tick(5000)
+        assertEquals(QueuePause.UNCONFIRMED, m.view.value!!.queue.paused)
+        assertTrue(sent.isEmpty())
     }
 }

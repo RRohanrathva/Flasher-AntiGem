@@ -255,6 +255,7 @@ dependencies {
   // native library is downloaded at runtime (see packaging.jniLibs). Same version as RuntimeVersion in the bridge's
   // pkg/localllm: change both together.
   implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
+  implementation("com.google.zxing:core:3.5.3")
   implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
   // HTML Parser & Web Content Scraper (Free Web Search & Webpage Reader)

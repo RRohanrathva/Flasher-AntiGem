@@ -12,17 +12,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ai.antigem.i18n.L
 
-data class SlashCommandItem(
-    val name: String,
-    val command: String,
-    val description: String,
-    val type: String = "skill", // "skill" or "command"
-    val pluginName: String? = null,
-    val path: String = "",
-    /** What the command expects after its name (Claude's `argumentHint`); blank = it runs as is. */
-    val argumentHint: String = ""
-)
-
 /**
  * Antigravity's "/" menu: the commands and skills the hub lists for the open chat (GetSlashCommands, the list the agy
  * CLI shows), plus `/context`, which the app answers itself. A sent message that starts with one of the hub's commands

@@ -14,7 +14,12 @@ internal sealed interface HistorySource {
     data object Teams : HistorySource
 }
 
-internal data class HistoryFilter(val source: HistorySource = HistorySource.All, val folder: String? = null) {
+internal data class HistoryFilter(
+    val source: HistorySource = HistorySource.All,
+    val folder: String? = null,
+    val cloudOnly: Boolean = false,
+    val unreadOnly: Boolean = false,
+) {
     fun includesFolder(key: String) = folder == null || folder == key
 }
 

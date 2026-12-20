@@ -28,7 +28,7 @@ class TrajectoryIdleTest {
         engine.toChatMessages()
         engine.ingestAgentStateUpdate(frame(true, 0))
         for (field in listOf("activeStepsMap", "stepBlocksCache")) {
-            val retained = engine.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(engine)
+            val retained = TrajectoryProcessor::class.java.getDeclaredField(field).apply { isAccessible = true }.get(engine)
             assertTrue((retained as Map<*, *>).isEmpty())
         }
         val late = reply("late", 5, 2)
@@ -44,6 +44,33 @@ class TrajectoryIdleTest {
         assertEquals(18, final.tokenUsage?.totalTokens)
         assertEquals(2, final.tokenUsage?.apiCalls?.size)
         assertFalse(final.isStreaming)
+    }
+
+    @Test fun unchangedToolIsReusedUntilItsOutputChanges() {
+        val engine = TrajectoryEngine()
+        fun tool(text: String) = Step(
+            type = CortexStepType.CORTEX_STEP_TYPE_GENERIC, status = done,
+            metadata = CortexStepMetadata(tool_call = ChatToolCall(name = "run_workflow")),
+            generic = CortexStepGeneric(result = GenericStepResult(result = text))
+        )
+        engine.ingestAgentStateUpdate(frame(false, 0, prompt, tool("first")))
+        val before = engine.toChatMessages()
+        val first = before.last().toolCalls.single()
+        val repeated = engine.toChatMessages()
+        assertSame(before.first(), repeated.first())
+        assertSame(first, repeated.last().toolCalls.single())
+        engine.ingestAgentStateUpdate(frame(false, 1, tool("updated")))
+        val after = engine.toChatMessages()
+        assertEquals(before.map { it.id }, after.map { it.id })
+        assertEquals(before.first().createdAt, after.first().createdAt)
+        val updated = after.last().toolCalls.single()
+        assertEquals(first.id, updated.id)
+        assertEquals("updated", updated.output)
+        assertEquals("first", first.output)
+        engine.ingestAgentStateUpdate(frame(true, 0))
+        val complete = engine.toChatMessages().last()
+        assertFalse(complete.isStreaming)
+        assertSame(complete, engine.toChatMessages().last())
     }
 
     @Test fun noticeLoadsFullTextOnlyOnRequest() {

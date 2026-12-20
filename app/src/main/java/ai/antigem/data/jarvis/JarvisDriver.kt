@@ -95,9 +95,9 @@ object JarvisDriver {
         rememberChoices = false
     ).also { it.start() }
 
-    private fun newCodex() = ai.antigem.data.agent.codex.CodexChatBackend(
+    private fun newCodex() = ai.antigem.data.agent.codex.androidCodexBackend(
         JarvisController.app, JarvisController.scopeForDrivers, ChatSessionStore(), vm.codexPrefs,
-        ai.antigem.data.agent.codex.CodexBridgeClient(), rememberChoices = false
+        ai.antigem.data.agent.codex.androidCodexBridgeClient(), rememberChoices = false
     ).also { it.start() }
 
     private fun newDsh() = ai.antigem.data.agent.dsh.DshChatBackend(

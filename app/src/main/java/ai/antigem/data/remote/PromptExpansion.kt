@@ -71,23 +71,13 @@ object PromptExpansion {
         }.map { it.range }.toList()
     }
 
-    fun collapse(text: String): String =
-        if (!text.contains("<$TAG ")) text else BLOCK.replace(text) { unescape(it.groupValues[1]) }
-
-    private val ATTACHED_FILES = Regex("<attached-files>[\\s\\S]*?</attached-files>")
+    fun collapse(text: String): String = ai.antigem.data.agent.PromptText.collapse(text)
 
     /**
      * A chat title (or history preview) without the app's hidden blocks. A title made from a prompt (the bridge's
      * first-prompt title, an agent's own title, a cut-off preview) can still carry one, even cut off half-way.
      */
-    fun cleanTitle(title: String): String {
-        if (!title.contains("<$TAG") && !title.contains("<attached-files>")) return title
-        return collapse(title)
-            .replace(ATTACHED_FILES, "")
-            .substringBefore("<$TAG")
-            .substringBefore("<attached-files>")
-            .trim()
-    }
+    fun cleanTitle(title: String): String = ai.antigem.data.agent.PromptText.cleanTitle(title)
 
     private fun block(command: String, body: String) = "<$TAG command=\"${escape(command)}\">\n$body\n</$TAG>"
 
@@ -160,6 +150,5 @@ object PromptExpansion {
         listOf(SlashCommandItem("plu", "/plu:", "Use a custom AntiGem plugin and its skills", "plugin")) +
             ai.antigem.data.egm.EgmManager.slashItems() + CustomSlashCommands.slashItems()
 
-    private fun escape(value: String) = value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-    private fun unescape(value: String) = value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+    private fun escape(value: String) = ai.antigem.data.agent.PromptText.escape(value)
 }

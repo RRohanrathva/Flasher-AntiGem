@@ -4,9 +4,12 @@ package ai.antigem.build
 // would refuse or read differently (a key written twice, a comma before } or ], comments, single quotes), and says
 // where. Objects are Map<String, Any?>, arrays List<Any?>, whole numbers Long, other numbers Double.
 object StrictJson {
-    fun parse(text: String): Any? = Reader(text).run {
+    fun parse(text: String): Any? = parse(text, Int.MAX_VALUE)
+
+    // Desktop reads externally supplied packs. Bound their nesting without changing build inputs.
+    fun parse(text: String, maxDepth: Int): Any? = Reader(text).run {
         space()
-        val result = value()
+        val result = value(maxDepth)
         space()
         if (i < s.length) fail("unexpected text after the end")
         result
@@ -26,11 +29,12 @@ object StrictJson {
             while (i < s.length && s[i] in " \t\r\n") i++
         }
 
-        fun value(): Any? {
+        fun value(depth: Int): Any? {
             if (i >= s.length) fail("unexpected end of the file")
+            if (depth <= 0 && s[i] in "{[") fail("too many nested objects or arrays")
             return when (val c = s[i]) {
-                '{' -> obj()
-                '[' -> array()
+                '{' -> obj(depth - 1)
+                '[' -> array(depth - 1)
                 '"' -> string()
                 't' -> word("true", true)
                 'f' -> word("false", false)
@@ -45,7 +49,7 @@ object StrictJson {
             return value
         }
 
-        fun obj(): Map<String, Any?> {
+        fun obj(depth: Int): Map<String, Any?> {
             i++ // {
             val map = LinkedHashMap<String, Any?>()
             space()
@@ -62,7 +66,7 @@ object StrictJson {
                 if (i >= s.length || s[i] != ':') fail("expected ':' after \"$key\"")
                 i++
                 space()
-                map[key] = value()
+                map[key] = value(depth)
                 space()
                 if (i >= s.length) fail("missing '}'")
                 when (s[i]) {
@@ -73,7 +77,7 @@ object StrictJson {
             }
         }
 
-        fun array(): List<Any?> {
+        fun array(depth: Int): List<Any?> {
             i++ // [
             val list = ArrayList<Any?>()
             space()
@@ -81,7 +85,7 @@ object StrictJson {
             while (true) {
                 space()
                 if (i < s.length && s[i] == ']') fail("comma before ']'")
-                list += value()
+                list += value(depth)
                 space()
                 if (i >= s.length) fail("missing ']'")
                 when (s[i]) {

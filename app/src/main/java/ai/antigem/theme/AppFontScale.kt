@@ -3,7 +3,6 @@ package ai.antigem.theme
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
-import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
  * The app text size (Settings → Appearance → App text size): the text of the app's own screens, menus, lists and
@@ -17,14 +16,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
  * Used by MainActivity and FloatingChatActivity.
  */
 object AppFontScale {
-    const val MIN = 0.75f
-    const val MAX = 1.30f
+    const val MIN = FontScaleDefaults.APP_MIN
+    const val MAX = FontScaleDefaults.APP_MAX
 
     private const val PREFS = "anti_gem_sync_prefs" // AuthPreferences' synchronous mirror
     const val KEY = "app_font_scale"
 
     internal fun forMessages(activityScale: Float, appliedAppScale: Float, chatScale: Float): Float =
-        activityScale / appliedAppScale * chatScale
+        FontScaleDefaults.forMessages(activityScale, appliedAppScale, chatScale)
 
     /** The saved app text size (1 = Android's own size). Read before anything is drawn, so no preference flow. */
     fun read(context: Context): Float =
@@ -74,6 +73,3 @@ object AppFontScale {
         return null
     }
 }
-
-/** The app text size this screen's activity started with (1 = none); chat messages divide it out. */
-val LocalAppFontScale = staticCompositionLocalOf { 1f }

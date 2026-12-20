@@ -3,8 +3,6 @@
 package ai.antigem.theme
 
 import ai.antigem.i18n.L
-import android.content.SharedPreferences
-import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,7 +19,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
 import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
-import top.yukonga.miuix.kmp.theme.platformDynamicColors
 
 internal enum class Palette(val style: ThemePaletteStyle) {
     TONAL_SPOT(ThemePaletteStyle.TonalSpot), NEUTRAL(ThemePaletteStyle.Neutral),
@@ -44,15 +41,6 @@ internal data class EtaAppearance(
     val accent: Accent = Accent.SYSTEM,
     val pureBlack: Boolean = false
 ) {
-    fun save(prefs: SharedPreferences) {
-        // A single edit makes the version and the complete selection durable together.
-        prefs.edit().putBoolean("eta_monet", monet)
-            .putString("eta_palette", palette.name.lowercase())
-            .putString("eta_accent", accent.name.lowercase())
-            .putBoolean("eta_black", pureBlack)
-            .putInt("eta_version", 1).apply()
-    }
-
     companion object {
         fun restore(values: Map<String, *>, save: (EtaAppearance) -> Unit): EtaAppearance {
             val selection = read(values)
@@ -90,12 +78,35 @@ internal inline fun EtaAppearance.seedColor(sdk: Int, systemPrimary: () -> Color
     }
 
 @Composable
-internal fun EtaAppearance.controller(dark: Boolean, system: Boolean): ThemeController {
+internal fun EtaAppearance.rememberController(
+    dark: Boolean,
+    system: Boolean,
+    sdk: Int,
+    systemPrimary: () -> Color = { Accent.BLUE.seed ?: Color(0xFF4285F4) },
+): ThemeController {
     val mode = colorMode(dark, system)
-    val seed = seedColor(Build.VERSION.SDK_INT) { platformDynamicColors(dark).primary }
+    val seed = seedColor(sdk, systemPrimary)
     return remember(mode, seed, palette, dark) {
         ThemeController(colorSchemeMode = mode, keyColor = seed, paletteStyle = palette.style,
             colorSpec = ThemeColorSpec.Spec2025, isDark = dark)
+    }
+}
+
+@Composable
+internal fun buildBaseScheme(
+    appearance: EtaAppearance,
+    dark: Boolean,
+    controller: ThemeController,
+    languageVersion: Int,
+): EtaScheme {
+    val raw = controller.currentColors()
+    val name = remember(languageVersion, appearance, dark) { appearance.summary(dark) }
+    // Controller results precede the mutable copy held by MiuixTheme.
+    return remember(raw, dark, appearance, name) {
+        val colors = if (dark && appearance.monet && appearance.pureBlack) {
+            raw.copy(background = Color.Black, surface = Color.Black)
+        } else raw
+        EtaScheme(colors, dark, name)
     }
 }
 
@@ -153,7 +164,7 @@ internal fun Colors.asAppTheme(dark: Boolean, name: String): AppTheme {
 
 internal class EtaScheme(val colors: Colors, dark: Boolean, name: String) {
     val theme = colors.asAppTheme(dark, name)
-    val material = ThemeManager.schemeOf(theme)
+    val material = SharedThemeState.schemeOf(theme)
 }
 
 internal val LocalBaseScheme = staticCompositionLocalOf<EtaScheme> { error("Missing GeminiTheme") }
@@ -161,7 +172,7 @@ internal val LocalChatScheme = staticCompositionLocalOf<EtaScheme> { error("Miss
 
 @Composable
 internal fun EtaSurface(scheme: EtaScheme, content: @Composable () -> Unit) {
-    val family = CustomFonts.appFamily
+    val family = ThemeFonts.appFamily
     val typography = remember(family) { appTypography(family) }
     val styles = remember(family) { top.yukonga.miuix.kmp.theme.defaultTextStyles().withAppFont(family) }
     MiuixTheme(colors = scheme.colors, textStyles = styles) {

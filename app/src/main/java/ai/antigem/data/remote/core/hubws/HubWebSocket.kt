@@ -1,10 +1,5 @@
 package ai.antigem.data.remote.core.hubws
 
-import ai.antigem.data.preferences.AuthPreferences
-import ai.antigem.data.remote.core.AgyOkHttpClient
-import ai.antigem.data.remote.inspector.NetworkInspectorManager
-import ai.antigem.data.remote.inspector.NetworkLogEntry
-import android.util.Log
 import com.squareup.wire.GrpcException
 import com.squareup.wire.GrpcStatus
 import kotlinx.coroutines.CompletableDeferred
@@ -22,6 +17,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+
+internal interface HubBindings {
+    val userAgent: String
+    val framedHeader: String
+    val standardCsrf: Boolean get() = false
+    fun csrf(): String
+    fun edgeHeader(): Pair<String, String>? = null
+    fun inspectStart(url: String, id: String, procedure: String, stream: Boolean, now: Long) {}
+    fun inspectEnd(id: String, startedAt: Long, statusCode: Int, status: GrpcStatus, failed: Boolean) {}
+}
 
 /**
  * The hub's WebSocket transport: ONE socket to `ws://<hub>/connect-websocket` carries every call, as in the hub's own
@@ -43,10 +48,9 @@ import java.util.concurrent.TimeUnit
  * When the socket drops, every call on it ends with UNAVAILABLE, so the app's stream loops reconnect as they do when
  * an HTTP/2 connection drops. The next call dials again (spaced out after failed dials).
  */
-internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient) {
+internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient, private val bindings: HubBindings) {
 
     companion object {
-        private const val TAG = "HubWebSocket"
         const val MAX_FRAME_BYTES = 15L * 1024 * 1024
         private const val DIAL_TIMEOUT_MS = 10_000L
         private const val MAX_BACKOFF_MS = 5_000L
@@ -116,11 +120,27 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
         @Volatile var closed = false
         val calls = ConcurrentHashMap<String, CallSink>()
 
-        fun send(text: String): Boolean = socket?.send(text) == true
+        fun send(text: String): Boolean = !disposed && !closed && socket?.send(text) == true
     }
 
     private val lock = Any()
     private var current: Connection? = null
+    private var pendingSocket: Connection? = null
+    @Volatile private var disposed = false
+
+    fun close() {
+        val conn = synchronized(lock) {
+            if (disposed) return
+            disposed = true
+            dialing?.cancel()
+            dialing = null
+            timer.shutdownNow()
+            current ?: pendingSocket
+        }
+        conn?.socket?.cancel()
+        if (conn != null) closed(conn, "disconnected")
+    }
+
     private var dialing: CompletableDeferred<Connection>? = null
     private var dialFailures = 0
     private var lastDialFailureAt = 0L
@@ -130,6 +150,7 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
         val dial: CompletableDeferred<Connection>
         var waitMs = 0L
         synchronized(lock) {
+            if (disposed) throw java.io.IOException("disconnected")
             current?.let { if (it.open && !it.closed) return it }
             val pending = dialing
             if (pending != null) {
@@ -153,16 +174,21 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
 
     private fun startDial(dial: CompletableDeferred<Connection>, delayMs: Long) {
         val conn = Connection()
+        pendingSocket = conn
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 conn.socket = webSocket
                 conn.open = true
                 synchronized(lock) {
+                    if (disposed || dialing !== dial) {
+                        webSocket.cancel()
+                        return
+                    }
+                    pendingSocket = null
                     current = conn
                     if (dialing === dial) dialing = null
                     dialFailures = 0
                 }
-                Log.i(TAG, "connected to $url")
                 dial.complete(conn)
             }
 
@@ -178,14 +204,13 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code ?: 0
-                val what = if (response != null) "HTTP ${response.code}" else (t.message ?: t.javaClass.simpleName)
+                val what = if (response != null) "HTTP ${response.code}" else t.javaClass.simpleName
                 if (!conn.open) {
                     synchronized(lock) {
                         if (dialing === dial) dialing = null
                         dialFailures++
                         lastDialFailureAt = System.currentTimeMillis()
                     }
-                    Log.w(TAG, "could not open $url: $what")
                     dial.completeExceptionally(
                         if (code != 0) UpgradeFailedException(code, "the hub refused the WebSocket ($url): $what")
                         else GrpcException(GrpcStatus.UNAVAILABLE, "WebSocket to the hub failed ($url): $what", null, url),
@@ -195,11 +220,15 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
             }
         }
         val request = Request.Builder().url(url)
-            .header("User-Agent", "antiGem-Android-Native")
-            .apply { AuthPreferences.edgeHeader()?.let { (n, v) -> header(n, v) } }
+            .header("User-Agent", bindings.userAgent)
+            .apply { bindings.edgeHeader()?.let { (n, v) -> header(n, v) } }
             .build()
         // spaced out after failed dials (the callers wait on [dial])
-        timer.schedule({ conn.socket = client.newWebSocket(request, listener) }, delayMs, TimeUnit.MILLISECONDS)
+        timer.schedule({
+            synchronized(lock) {
+                if (!disposed && dialing === dial) conn.socket = client.newWebSocket(request, listener)
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
         // a server that takes the connection but never answers the upgrade (the client has no read timeout):
         // the dial is given up, so the next call dials again instead of waiting on it forever
         timer.schedule({ if (!conn.open && !conn.closed) conn.socket?.cancel() }, delayMs + DIAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -215,14 +244,15 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
             conn.closed = true
             conn.open = false
             if (current === conn) current = null
+            if (pendingSocket === conn) pendingSocket = null
         }
-        if (conn.calls.isNotEmpty()) Log.w(TAG, "socket closed with ${conn.calls.size} calls open: $reason")
         val error = GrpcException(GrpcStatus.UNAVAILABLE, "WebSocket to the hub closed: $reason", null, url)
         for (id in conn.calls.keys) conn.calls.remove(id)?.let { runCatching { it.onSocketClosed(error) } }
     }
 
     /** Reads a frame's envelope (the payload is only located here; its call decodes it). */
     private fun dispatch(conn: Connection, text: String) {
+        if (disposed || conn.closed) return
         var id: String? = null
         var type: String? = null
         var payloadStart = -1
@@ -253,8 +283,10 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "unreadable frame (${text.length} chars): ${e.message}")
-            id?.let { conn.calls.remove(it) }?.onEnd(500, "internal", "unreadable reply from the hub: ${e.message}")
+            if (id == null) {
+                conn.socket?.cancel()
+                closed(conn, "unreadable frame")
+            } else conn.calls.remove(id)?.onEnd(500, "internal", "unreadable reply from the hub")
             return
         }
         val sink = id?.let { conn.calls[it] } ?: return
@@ -268,16 +300,16 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
 
     /**
      * The start frame of a call. [payloadJson] is the request as proto3 JSON (HubProtoJson). The CSRF header goes in
-     * the call's headers, as the HTTP interceptor sends it ([AgyOkHttpClient.resolveCsrfToken], blocking).
+     * the call's headers, as the HTTP interceptor sends it ([bindings.csrf], blocking).
      */
     fun startFrame(id: String, procedure: String, stream: Boolean, payloadJson: String, metadata: Map<String, String>, timeoutMs: Long?): String {
-        val token = AgyOkHttpClient.resolveCsrfToken()
+        val token = bindings.csrf()
         val headers = LinkedHashMap<String, String>()
         headers["Content-Type"] = if (stream) "application/connect+json" else "application/json"
         if (timeoutMs != null) headers["Connect-Timeout-Ms"] = minOf(timeoutMs, 9_999_999_999L).toString()
-        headers[AuthPreferences.currentFramedHeader] = token.ifBlank { "true" }
+        headers[bindings.framedHeader] = token.ifBlank { "true" }
         // Connect to PC: the standard agy reads the usual header
-        if (AuthPreferences.pcOverride != null && token.isNotBlank()) headers["x-codeium-csrf-token"] = token
+        if (bindings.standardCsrf && token.isNotBlank()) headers["x-codeium-csrf-token"] = token
         for ((k, v) in metadata) headers.putIfAbsent(k, v)
         val sb = StringBuilder(payloadJson.length + 256)
         sb.append("{\"streamId\":").append(quote(id))
@@ -305,26 +337,12 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
 
     fun inspectorStart(id: String, procedure: String, stream: Boolean): Long {
         val now = System.currentTimeMillis()
-        if (!NetworkInspectorManager.isEnabled) return now
-        runCatching {
-            NetworkInspectorManager.recordStart(
-                NetworkLogEntry(
-                    id = id, timestamp = now, url = url + procedure, path = procedure, method = "WS",
-                    protocol = "WebSocket", serviceType = "AGY Daemon (WebSocket)", startTimeMs = now, isStreaming = stream,
-                    requestHeaders = mapOf("Content-Type" to if (stream) "application/connect+json" else "application/json"),
-                ),
-            )
-        }
+        bindings.inspectStart(url, id, procedure, stream, now)
         return now
     }
 
     fun inspectorEnd(id: String, startedAt: Long, statusCode: Int, status: GrpcStatus, error: String?) {
-        if (!NetworkInspectorManager.isEnabled) return
-        runCatching {
-            val ms = System.currentTimeMillis() - startedAt
-            if (error != null && status != GrpcStatus.OK) NetworkInspectorManager.recordError(id, error, ms)
-            else NetworkInspectorManager.recordComplete(id, statusCode, status.code.toString(), ms)
-        }
+        bindings.inspectEnd(id, startedAt, statusCode, status, error != null)
     }
 
     private fun quote(s: String): String {

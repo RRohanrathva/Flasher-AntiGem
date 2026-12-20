@@ -1,6 +1,6 @@
 package ai.antigem.domain.chat
 
-import android.util.Log
+import ai.antigem.data.media.InlineMediaCache
 import ai.antigem.domain.model.ChatAttachment
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
@@ -8,26 +8,33 @@ import ai.antigem.domain.model.ToolCall
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import ai.antigem.i18n.L
 
 /**
  * Universal domain parser for converting raw AGY/Cortex steps into UI ChatMessage,
  * ChatAttachment, and ToolCall models.
  */
-object TrajectoryParser {
-    private const val TAG = "TrajectoryParser"
+open class JsonTrajectoryParser(
+    private val cache: InlineMediaCache,
+    private val report: (String, Exception) -> Unit
+) {
 
-    fun normalizeToolName(name: String): String = when (name.lowercase().trim()) {
-        "web_search", "search_web", "search" -> "web_search"
-        "read_url", "read_url_content", "web_reader" -> "read_url"
-        "run_command", "terminal", "bash" -> "bash"
-        "view_file", "viewfile" -> "view_file"
-        "edit_file", "modifyfile", "write_to_file", "replace_file_content", "codeaction", "filechange" -> "edit_file"
-        "list_dir", "listdirectory" -> "list_dir"
-        "find", "find_by_name" -> "find"
-        "grep_search", "code_search" -> "grep_search"
-        "generate_image", "generateimage" -> "generate_image"
-        else -> name.lowercase().trim()
+    fun normalizeToolName(name: String): String = Companion.normalizeToolName(name)
+
+    companion object {
+        fun normalizeToolName(name: String): String = when (name.lowercase().trim()) {
+            "web_search", "search_web", "search" -> "web_search"
+            "read_url", "read_url_content", "web_reader" -> "read_url"
+            "run_command", "terminal", "bash" -> "bash"
+            "view_file", "viewfile" -> "view_file"
+            "edit_file", "modifyfile", "write_to_file", "replace_file_content", "codeaction", "filechange" -> "edit_file"
+            "list_dir", "listdirectory" -> "list_dir"
+            "find", "find_by_name" -> "find"
+            "grep_search", "code_search" -> "grep_search"
+            "generate_image", "generateimage" -> "generate_image"
+            else -> name.lowercase().trim()
+        }
     }
 
     fun findLastUserStepIndex(steps: JSONArray): Int {
@@ -62,7 +69,8 @@ object TrajectoryParser {
             val status = root.optJSONObject("update")?.optString("status", "") ?: root.optString("status", "")
             return parseStepsArrayToChatMessages(steps, conversationId, status, attachedFiles)
         } catch (e: Exception) {
-            Log.e(TAG, "parseStepsToChatMessages error: ${e.message}")
+            if (e is CancellationException) throw e
+            report("parseStepsToChatMessages", e)
             return emptyList()
         }
     }
@@ -128,10 +136,11 @@ object TrajectoryParser {
                         if (mediaArr != null) {
                             for (mIdx in 0 until mediaArr.length()) {
                                 val mObj = mediaArr.optJSONObject(mIdx) ?: continue
-                                val mime = mObj.optString("mimeType", mObj.optString("mime_type", ""))
-                                val uri = mObj.optString("uri", "")
+                                val rawUri = mObj.optString("uri", "")
+                                val mime = mObj.optString("mimeType", mObj.optString("mime_type", "")).ifBlank { cache.mimeOf(rawUri) }
+                                val uri = cache.storedDataUri(rawUri)
                                 val inline = mObj.optString("inlineData", mObj.optString("inline_data", ""))
-                                val cleanPath = if (uri.startsWith("file://")) uri.removePrefix("file://") else uri
+                                val cleanPath = cache.path(rawUri, uri)
                                 if (mime.isBlank() && cleanPath.isBlank() && inline.isBlank()) {
                                     continue
                                 }
@@ -140,10 +149,11 @@ object TrajectoryParser {
                                 val isImg = mime.startsWith("image/") || cleanPath.endsWith(".png", true) || cleanPath.endsWith(".jpg", true) || cleanPath.endsWith(".jpeg", true) || cleanPath.endsWith(".webp", true) || cleanPath.endsWith(".gif", true) || cleanPath.endsWith(".svg", true)
                                 val desc = mObj.optString("description", if (isAud) "Voice note" else if (isImg) "Image" else "Attachment")
                                 userAttachments.add(
-                                    ai.antigem.data.media.InlineMediaStore.stored(ChatAttachment(
+                                    cache.stored(ChatAttachment(
                                         id = "att_${conversationId}_${stepIndex}_$mIdx",
                                         name = desc,
                                         path = cleanPath,
+                                        localUri = uri.takeIf { rawUri.startsWith("data:") && it.isNotBlank() },
                                         isImage = isImg,
                                         isAudio = isAud,
                                         durationSeconds = dur,
@@ -251,7 +261,8 @@ object TrajectoryParser {
             }
             flushAssistant()
         } catch (e: Exception) {
-            Log.e(TAG, "parseStepsArrayToChatMessages error: ${e.message}")
+            if (e is CancellationException) throw e
+            report("parseStepsArrayToChatMessages", e)
         }
         return messages
     }
@@ -555,7 +566,7 @@ object TrajectoryParser {
                 parsedArgsObj != null -> {
                     val keys = parsedArgsObj.keys().asSequence().toList()
                     if (keys.size == 1) {
-                        val k = keys[0]
+                        val k = keys[0].toString()
                         val v = parsedArgsObj.opt(k)?.toString() ?: ""
                         if (v.length > 80) "$k: ${v.take(80)}..." else "$k: $v"
                     } else {
@@ -803,7 +814,7 @@ object TrajectoryParser {
             val mimeType = gm?.optString("mimeType", "image/jpeg")?.ifBlank { "image/jpeg" } ?: "image/jpeg"
             val inlineData = gm?.optString("inlineData", gm.optString("inline_data", "")) ?: ""
             val rawUri = gm?.optString("uri", "")?.ifBlank { gi.optString("uri", "") } ?: ""
-            val output = if (inlineData.isNotBlank()) ai.antigem.data.media.InlineMediaStore.storedDataUri("data:$mimeType;base64,$inlineData") else rawUri
+            val output = if (inlineData.isNotBlank()) cache.imageUri(inlineData, mimeType) else cache.storedDataUri(rawUri)
             return ToolCall(
                 id = makeToolId("tool_genimg_"),
                 name = "generate_image",

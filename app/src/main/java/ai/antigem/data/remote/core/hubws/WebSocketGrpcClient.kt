@@ -64,6 +64,8 @@ private fun error(socket: HubWebSocket, statusCode: Int, code: String?, message:
 /** A failed dial (UpgradeFailedException and other IOExceptions) as the GrpcException the callers expect. */
 private fun asGrpc(socket: HubWebSocket, e: Throwable): IOException = when (e) {
     is GrpcException -> e
+    is HubWebSocket.UpgradeFailedException ->
+        GrpcException(HubWebSocket.statusOf(e.httpCode, null), "HTTP ${e.httpCode}", null, socket.url)
     is IOException -> GrpcException(GrpcStatus.UNAVAILABLE, e.message, null, socket.url)
     else -> GrpcException(GrpcStatus.UNKNOWN, e.message ?: e.javaClass.simpleName, null, socket.url)
 }

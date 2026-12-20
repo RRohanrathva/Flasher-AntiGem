@@ -19,6 +19,22 @@ class QueueFilesTest {
     }
     private fun media() = temp.root.listFiles()!!.filter { it.extension == "b64" }
 
+    @Test fun existingIndexKeepsAgentAndAttachmentIds() = runTest {
+        val index = temp.root.resolve("index.json")
+        index.writeText("""
+            [{"key":{"agent":"DSH","chat":"id","server":"local"},"items":[
+              {"id":"pending","text":"review","attachments":[
+                {"id":"ref","name":"a","path":"/a","reference":true}]}]}]
+        """.trimIndent())
+        val disk = files()
+        val restored = disk.load().single()
+        assertEquals(key, restored.key)
+        val ref = ChatAttachment(id = "ref", name = "a", path = "/a", reference = true)
+        assertEquals(PendingMessage("review", listOf(ref), id = "pending"), restored.items.single())
+        disk.save(listOf(restored), true)
+        assertEquals(restored, files().load().single())
+    }
+
     @Test fun largePayloadsStayOutOfIndexAndAreLoadedIndividually() = runTest {
         val disk = files()
         val image = ChatAttachment(name = "photo", path = "", isImage = true, base64 = "YWJj".repeat(1_000_000))

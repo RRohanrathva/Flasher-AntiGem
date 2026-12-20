@@ -44,41 +44,6 @@ import ai.antigem.i18n.L
 import ai.antigem.ui.jarvis.Cyan
 import ai.antigem.ui.jarvis.JarvisBotIcon
 
-val ClaudeAccent = Color(0xFFD97757)
-
-/** Antigravity's color across the app (same blue as its settings group). */
-val AgyAccent = Color(0xFF3B82F6)
-
-/** OpenCode's color across the app. */
-val OpenCodeAccent = Color(0xFF10B981)
-
-/** Codex's color across the app. */
-val CodexAccent = Color(0xFF8B5CF6)
-
-/** The Local agent's (on-device models) color across the app. */
-val LocalAccent = Color(0xFF0EA5E9)
-
-/** DeepSeek Harness's color across the app (DeepSeek's blue). */
-val DshAccent = Color(0xFF4D6BFE)
-
-fun AgentKind.label(): String = when (this) {
-    AgentKind.AGY -> L.common.antigravity
-    AgentKind.CLAUDE -> L.common.claudeCode
-    AgentKind.OPENCODE -> "OpenCode"
-    AgentKind.CODEX -> L.common.codex
-    AgentKind.LOCAL -> L.common.onDevice
-    AgentKind.DSH -> L.common.deepseekHarness
-}
-
-fun AgentKind.accent(): Color = when (this) {
-    AgentKind.AGY -> AgyAccent
-    AgentKind.CLAUDE -> ClaudeAccent
-    AgentKind.OPENCODE -> OpenCodeAccent
-    AgentKind.CODEX -> CodexAccent
-    AgentKind.LOCAL -> LocalAccent
-    AgentKind.DSH -> DshAccent
-}
-
 /** Only a fresh chat shows the picker. Agent menus take no space in this column. */
 @Composable
 internal fun ColumnScope.AgentControls(

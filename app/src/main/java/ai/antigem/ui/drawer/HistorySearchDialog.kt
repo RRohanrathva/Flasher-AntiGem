@@ -27,15 +27,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-internal fun messageMatch(text: String, query: String): String? {
-    val index = text.indexOf(query, ignoreCase = true)
-    if (index < 0 || query.isBlank()) return null
-    val start = (index - 48).coerceAtLeast(0)
-    val end = (index + 144).coerceAtMost(text.length)
-    return (if (start > 0) "…" else "") + text.substring(start, end).replace('\n', ' ').trim() +
-        (if (end < text.length) "…" else "")
-}
-
 /** Snapshot the filtered IDs only on request. A streaming title refresh must not restart a scan. */
 private class MessageScan(val chats: List<Conversation>) {
     val snippets = mutableStateMapOf<String, String>()
@@ -44,10 +35,6 @@ private class MessageScan(val chats: List<Conversation>) {
     var stopped by mutableStateOf(false)
     val running get() = !stopped && read < chats.size
 }
-
-private class SearchScope(
-    val days: Int, val folder: String?, val workspaces: List<String>, val candidates: List<Conversation>
-)
 
 @Composable
 internal fun SearchChatsDialog(
@@ -64,16 +51,9 @@ internal fun SearchChatsDialog(
     var project by remember { mutableStateOf<String?>(null) }
     val period = days
     val folder = project
-    val scope by produceState<SearchScope?>(null, HistoryRef(conversations), period, folder, folders) {
+    val scope by produceState<HistorySearchScope?>(null, HistoryRef(conversations), period, folder, folders) {
         value = withContext(Dispatchers.Default) {
-            val now = System.currentTimeMillis()
-            val paths = linkedSetOf<String>()
-            val selected = conversations.filter { chat ->
-                val path = folders.key(chat)
-                if (path != NO_FOLDER) paths.add(path)
-                (period == 0 || now - chat.updatedAt < period * 86_400_000L) && (folder == null || path == folder)
-            }
-            SearchScope(period, folder, paths.toList(), selected)
+            filterHistorySearchCandidates(conversations, folders, period, folder)
         }
     }
     val workspaces = scope?.workspaces.orEmpty()
@@ -89,7 +69,7 @@ internal fun SearchChatsDialog(
             // One transcript at a time. Keep only a short matching preview, never an index of chat text.
             try {
                 val hit = withContext(Dispatchers.IO) {
-                    loadMessages(chat).asReversed().firstNotNullOfOrNull { messageMatch(it.content, term) }
+                    findFirstMessageMatch(loadMessages(chat), term)
                 }
                 if (hit != null) job.snippets[chat.id] = hit
             } catch (cancelled: CancellationException) {
@@ -108,11 +88,7 @@ internal fun SearchChatsDialog(
     LaunchedEffect(currentScope, term, period, folder, job, hits.size) {
         if (currentScope == null) return@LaunchedEffect
         matches = withContext(Dispatchers.Default) {
-            candidates.filter { chat ->
-                term.isEmpty() || chat.title.contains(term, true) || chat.subagentRole?.contains(term, true) == true ||
-                    chat.summary?.contains(term, true) == true || chat.modelId.contains(term, true) ||
-                    chat.id in hits
-            }
+            candidates.filter { chat -> matchesHistorySearch(chat, term, hits.keys) }
         }
     }
     val results = matches.orEmpty()

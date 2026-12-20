@@ -24,15 +24,6 @@ import ai.antigem.i18n.L
 
 val OpenCodeJson = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true; isLenient = true }
 
-internal fun JsonElement?.obj(): JsonObject? = this as? JsonObject
-internal fun JsonElement?.arr(): JsonArray? = this as? JsonArray
-internal fun JsonObject?.str(key: String): String? = (this?.get(key) as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
-internal fun JsonObject?.long(key: String): Long? = (this?.get(key) as? JsonPrimitive)?.longOrNull ?: (this?.get(key) as? JsonPrimitive)?.doubleOrNull?.toLong()
-internal fun JsonObject?.dbl(key: String): Double? = (this?.get(key) as? JsonPrimitive)?.doubleOrNull
-internal fun JsonObject?.bool(key: String): Boolean? = (this?.get(key) as? JsonPrimitive)?.booleanOrNull
-internal fun JsonObject?.o(key: String): JsonObject? = this?.get(key) as? JsonObject
-internal fun JsonObject?.a(key: String): JsonArray? = this?.get(key) as? JsonArray
-
 /**
  * One OpenCode chat as the app shows it. OpenCode's v2 messages (`GET /session/{id}/message`) and its live events
  * (`/event`) describe the same thing — user prompts, assistant steps made of text / reasoning / tool parts — so both

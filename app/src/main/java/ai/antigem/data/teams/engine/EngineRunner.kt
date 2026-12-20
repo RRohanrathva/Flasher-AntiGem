@@ -6,8 +6,9 @@ import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.data.agent.claude.ClaudeBridgeClient
 import ai.antigem.data.agent.claude.ClaudeChatBackend
 import ai.antigem.data.agent.claude.CrewSpawnFrame
-import ai.antigem.data.agent.codex.CodexBridgeClient
 import ai.antigem.data.agent.codex.CodexChatBackend
+import ai.antigem.data.agent.codex.androidCodexBackend
+import ai.antigem.data.agent.codex.androidCodexBridgeClient
 import ai.antigem.data.agent.codex.CodexState
 import ai.antigem.data.agent.codex.codexProviderOf
 import ai.antigem.data.agent.dsh.DshBridgeClient
@@ -269,7 +270,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
 
     private fun newClaude() = ClaudeChatBackend(app, scope, ChatSessionStore(), vm.claudePrefs, ClaudeBridgeClient())
 
-    private fun newCodex() = CodexChatBackend(app, scope, ChatSessionStore(), vm.codexPrefs, CodexBridgeClient(),
+    private fun newCodex() = androidCodexBackend(app, scope, ChatSessionStore(), vm.codexPrefs, androidCodexBridgeClient(),
         rememberChoices = false, skipQuestions = true).also { it.start() }
 
     private fun newOpenCode() = OpenCodeChatBackend(app, scope, ChatSessionStore(), vm.openCodePrefs, OpenCodeBridgeClient(),

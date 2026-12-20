@@ -1,6 +1,5 @@
 package ai.antigem.ui.chat
 
-import ai.antigem.data.agent.dsh.DshChatBackend
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
 import ai.antigem.i18n.L
@@ -17,25 +16,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -75,7 +65,7 @@ internal object FeedWindow {
     /** The window of chat [convKey], starting where it was left (or where its kept tail starts, see [startAt]). */
     fun stateFor(convKey: String): FeedWindowState {
         val last = saved[convKey]
-        return FeedWindowState(convKey, chosen = last != null, topId = last as? String)
+        return FeedWindowState(convKey, chosen = last != null, topId = last as? String, save = ::remember)
     }
 
     internal fun remember(convKey: String, topId: String?) {
@@ -127,7 +117,12 @@ internal object FeedWindow {
 
 /** One chat's row window (see [FeedWindow]); made per chat by the screen. */
 @Stable
-internal class FeedWindowState(val convKey: String, private var chosen: Boolean, topId: String?) {
+internal class FeedWindowState(
+    val convKey: String,
+    private var chosen: Boolean = false,
+    topId: String? = null,
+    private val save: (String, String?) -> Unit = { _, _ -> },
+) {
     /** Rows start at this message; null = the whole chat. */
     var topId: String? = topId
         private set
@@ -147,12 +142,12 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
         @Suppress("UNUSED_EXPRESSION") version
         if (messages.isEmpty()) return topId
         val top = topId
-        if (!chosen || (top != null && messages.none { it.id == top })) {
+        if (!chosen || (top != null && messages.indexOfLast { it.id == top } < 0)) {
             // first rows of this chat, or the message they started at is gone (rewind, compaction, a reload): the newest part
             chosen = true
             val start = FeedWindow.startIndex(messages, messages.size, FeedWindow.START_MESSAGES)
             topId = if (start == 0) null else messages[start].id
-            FeedWindow.remember(convKey, topId)
+            save(convKey, topId)
         }
         return topId
     }
@@ -171,6 +166,14 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
     /** The agent was not asked for older messages: the chat holds too much already ([FeedWindow.tooMuchLoaded]). */
     var olderStopped by mutableStateOf(false)
 
+    fun requestOlder(messages: List<ChatMessage>, state: LazyListState, request: () -> Unit) {
+        olderStopped = FeedWindow.tooMuchLoaded(messages)
+        if (!olderStopped) {
+            keepInPlace(state)
+            request()
+        }
+    }
+
     /** Moves the start [FeedWindow.MORE_MESSAGES] messages up (the list came near its top). */
     fun loadEarlier(messages: List<ChatMessage>, listState: LazyListState) {
         val top = topId ?: return
@@ -179,7 +182,7 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
         val start = if (index == 0) 0 else FeedWindow.startIndex(messages, index, FeedWindow.MORE_MESSAGES)
         keepInPlace(listState)
         topId = if (start == 0) null else messages[start].id
-        FeedWindow.remember(convKey, topId)
+        save(convKey, topId)
         version++
     }
 
@@ -193,7 +196,7 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
         // the rows on screen now, wherever the list is near its top (an older page can put hundreds of rows above them,
         // and the list itself keeps its place by key only within about a hundred rows); messages' rows only: never the
         // loader, never a divider (a day's divider moves up with older rows of the same day)
-        val under = visible.filter { it.key != ChatFeedItem.OlderLoader.key && (it.key as? String)?.startsWith("divider_") != true }
+        val under = visible.filter { it.key != OLDER_LOADER_KEY && it.key != BOTTOM_ANCHOR_KEY && (it.key as? String)?.startsWith("divider_") != true }
             .take(FeedWindow.ANCHOR_ROWS)
         if (under.isNotEmpty()) anchor = Anchor(under.map { it.key to it.offset }, under.first().index)
     }
@@ -212,7 +215,7 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
         topId = messages[start].id
         anchor = null
         olderStopped = false
-        FeedWindow.remember(convKey, topId)
+        save(convKey, topId)
         version++
         return true
     }
@@ -223,13 +226,13 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
     }
 
     /** Index and scroll offset that put the row under the loader back where it was, once the new rows exist. */
-    fun anchorFor(rows: List<ChatFeedItem>): Pair<Int, Int>? {
+    fun anchorFor(rows: List<FeedRow>): Pair<Int, Int>? {
         val a = anchor ?: return null
         val firstKey = a.rows.first().first
         val firstIndex = rows.indexOfFirst { it.key == firstKey }
         if (firstIndex == a.firstIndex) {
             // the older rows were not built yet (they come with a later list)
-            if (rows.firstOrNull() === ChatFeedItem.OlderLoader) return null
+            if (rows.firstOrNull()?.key == OLDER_LOADER_KEY) return null
             // nothing came above them (nothing older was left): nothing to put back
             anchor = null
             return null
@@ -246,50 +249,6 @@ internal class FeedWindowState(val convKey: String, private var chosen: Boolean,
         anchor = null
         return null
     }
-}
-
-// DeepSeek exposes the actual older-page boundary. A change in the number of
-// rendered rows (e.g. expanding a tool) need not mean a page arrived.
-@Composable
-internal fun rememberDshPaging(
-    page: DshChatBackend.OlderPage?,
-    listState: LazyListState,
-    window: FeedWindowState,
-    messages: List<ChatMessage>,
-    ready: Boolean,
-    request: () -> Unit
-): (() -> Unit)? {
-    if (!ready || page == null || page.loading) return null
-    val load by rememberUpdatedState<() -> Unit> {
-        if (!window.hasAbove) {
-            window.olderStopped = FeedWindow.tooMuchLoaded(messages)
-            if (!window.olderStopped) {
-                window.keepInPlace(listState)
-                request()
-            }
-        }
-    }
-    if (page.failures >= 2) return load
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(listState, window, page, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            // Let the new rows and the reading anchor settle before deciding
-            // whether the reader is still close to the top.
-            withFrameNanos { }
-            snapshotFlow {
-                listState.layoutInfo.totalItemsCount > 0 &&
-                    listState.firstVisibleItemIndex <= FeedWindow.PREFETCH_ROWS
-            }.collectLatest { nearTop ->
-                if (nearTop) {
-                    // A real timer also fires when the reader stays still at the top.
-                    // Leaving the prefetch region or switching chats cancels the wait.
-                    if (page.failures == 1) delay(FeedWindow.ASK_AGAIN_MS)
-                    load()
-                }
-            }
-        }
-    }
-    return null
 }
 
 /** Same boundary key for loading, a failed read, and the memory limit. */

@@ -42,7 +42,7 @@ internal fun Bundle.restoreRoute(): SettingsRoute? {
 
 private fun WindowVisit.saveVisit() = Bundle().apply {
     putLong("visit", id)
-    putString("pane", pane.name)
+    putString("pane", RouteCodec.serializeViewMode(pane))
     terminalSessionId?.let { putString("terminalSession", it) }
     putBoolean("drawer", fromDrawer)
     putBoolean("open", drawerOpen)
@@ -68,7 +68,7 @@ private fun WindowVisit.saveVisit() = Bundle().apply {
 }
 
 private fun Bundle.restoreVisit(): WindowVisit? {
-    val mode = AppViewMode.entries.find { it.name == getString("pane") } ?: return null
+    val mode = RouteCodec.parseViewMode(getString("pane")) ?: return null
     val launch = getBundle("settings")?.let { SettingsLaunch(it.restoreRoute()) }
     val teams = TeamsEntry.Kind.entries.find { it.name == getString("teams") }?.let { TeamsEntry(it, getString("target")) }
     return WindowVisit(getLong("visit"), mode, launch, getBoolean("drawer"), teams).also { visit ->

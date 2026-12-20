@@ -473,8 +473,8 @@ object JarvisTasks {
      * A backend for one Codex task chat. It never changes the user's Codex defaults, and Codex's questions are answered
      * empty: nobody sees a task's chat, so the agent asks in its reply instead (Jarvis reads that out).
      */
-    private fun newCodexBackend() = ai.antigem.data.agent.codex.CodexChatBackend(
-        app, scope, ChatSessionStore(), vm.codexPrefs, ai.antigem.data.agent.codex.CodexBridgeClient(),
+    private fun newCodexBackend() = ai.antigem.data.agent.codex.androidCodexBackend(
+        app, scope, ChatSessionStore(), vm.codexPrefs, ai.antigem.data.agent.codex.androidCodexBridgeClient(),
         rememberChoices = false, skipQuestions = true
     ).also { it.start() }
 

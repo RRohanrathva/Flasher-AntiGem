@@ -4,21 +4,12 @@ import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
 
-/**
- * [LanguageManager.version], handed down from GeminiTheme (and [ProvideAppLanguageDirection] for screens without
- * GeminiTheme). Static on purpose: when it changes, everything below recomposes once (so every [L] text is read
- * again in the new language), while reading a text costs nothing.
- */
-val LocalLanguageVersion = staticCompositionLocalOf { 0 }
-
 /** The Compose layout direction of the app's own chosen language (never inherited from the phone's system locale). */
-fun appLayoutDirection(rtl: Boolean = LanguageManager.isRtl): LayoutDirection =
-    if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+fun appLayoutDirection(): LayoutDirection = appLayoutDirection(LanguageManager.isRtl)
 
 /**
  * Aligns the hosting window/view tree's Android [View.layoutDirection] with the app's own language so native views,

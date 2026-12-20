@@ -2,7 +2,6 @@ package ai.antigem.ui.drawer
 
 import ai.antigem.data.teams.ChatKind
 import ai.antigem.data.teams.TeamChat
-import ai.antigem.data.teams.TeamCore
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.Conversation
 import androidx.compose.runtime.Composable
@@ -10,6 +9,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/**
+ * Optional Teams lookup injected by the platform host only when Teams is enabled.
+ * Keeps [HistorySnapshot] portable and avoids touching Teams storage when the sidebar is visible.
+ */
+internal interface HistoryTeamLookup {
+    fun isMemberChat(chatId: String): Boolean
+    fun memberName(memberId: String): String?
+
+    object None : HistoryTeamLookup {
+        override fun isMemberChat(chatId: String): Boolean = false
+        override fun memberName(memberId: String): String? = null
+    }
+}
 
 /** Lists from the agent flows are immutable snapshots. Never compare thousands
  * of entries on the UI thread just to decide whether to launch work. */
@@ -26,7 +39,8 @@ internal data class HistoryOptions(
     val parents: Set<String> = emptySet(),
     val groups: Set<String> = emptySet(),
     val teamsEnabled: Boolean = false,
-    val teamVersion: Long = 0
+    val teamVersion: Long = 0,
+    val accountScope: String? = null,
 )
 
 internal class HistoryInput(
@@ -35,11 +49,15 @@ internal class HistoryInput(
     val teams: List<TeamChat> = emptyList(),
     val pinned: Set<String> = emptySet(),
     val options: HistoryOptions = HistoryOptions(),
-    val days: HistoryDays = HistoryDays()
+    val days: HistoryDays = HistoryDays(),
+    val hiddenIds: Set<String> = emptySet(),
+    val unreadIds: Set<String> = emptySet(),
+    val teamLookup: HistoryTeamLookup = HistoryTeamLookup.None,
 ) {
     fun sameAs(other: HistoryInput) =
         conversations === other.conversations && jarvis === other.jarvis && teams === other.teams &&
-            pinned === other.pinned && options == other.options && days.today == other.days.today
+            pinned === other.pinned && hiddenIds === other.hiddenIds && unreadIds === other.unreadIds &&
+            teamLookup === other.teamLookup && options == other.options && days.today == other.days.today
 }
 
 /** Folder inheritance and archive membership depend on the parent chain, not
@@ -53,11 +71,16 @@ internal class HistoryCatalog private constructor(
 ) {
     companion object {
         fun build(input: HistoryInput, previous: HistorySnapshot?): HistoryCatalog {
-            if (previous != null && input.conversations === previous.input.conversations &&
-                input.jarvis === previous.input.jarvis) return previous.catalog
+            if (previous != null &&
+                input.options.accountScope == previous.input.options.accountScope &&
+                input.conversations === previous.input.conversations &&
+                input.jarvis === previous.input.jarvis
+            ) return previous.catalog
             // The regular and Jarvis lists can overlap. Only reuse the index
             // when the same chats still belong to each source.
-            if (previous != null && input.jarvis === previous.input.jarvis &&
+            if (previous != null &&
+                input.options.accountScope == previous.input.options.accountScope &&
+                input.jarvis === previous.input.jarvis &&
                 input.conversations.size == previous.input.conversations.size &&
                 input.conversations.all { chat ->
                     val before = previous.catalog.byId[chat.id]
@@ -111,25 +134,44 @@ internal class HistorySnapshot private constructor(
             val filter = options.filter
             val source = filter.source
             val chats = if (source == HistorySource.Jarvis) input.jarvis else input.conversations
-            val candidates = if (previous != null && previous.input.conversations === input.conversations &&
-                previous.input.jarvis === input.jarvis && previous.input.options.filter == filter &&
-                previous.input.options.archived == options.archived && previous.input.options.teamVersion == options.teamVersion) {
+            val candidates = if (previous != null &&
+                previous.input.options.accountScope == options.accountScope &&
+                previous.input.conversations === input.conversations &&
+                previous.input.jarvis === input.jarvis &&
+                previous.input.hiddenIds === input.hiddenIds &&
+                previous.input.unreadIds === input.unreadIds &&
+                previous.input.teamLookup === input.teamLookup &&
+                previous.input.options.filter == filter &&
+                previous.input.options.archived == options.archived &&
+                previous.input.options.teamVersion == options.teamVersion
+            ) {
                 previous.candidates
             } else if (source !is HistorySource.Agent && source != HistorySource.Teams &&
-                filter.folder == null && !options.archived && catalog.archivedIds.isEmpty()) chats
-            else chats.filter { chat ->
-                (chat.id in catalog.archivedIds) == options.archived &&
-                    filter.includesFolder(catalog.folders.key(chat)) && when (source) {
-                        is HistorySource.Agent -> chat.agent == source.kind
-                        HistorySource.Teams -> TeamCore.memberOfListedChat(chat.id) != null
-                        else -> true
-                    }
+                filter.folder == null && !filter.cloudOnly && !filter.unreadOnly &&
+                input.hiddenIds.isEmpty() && !options.archived && catalog.archivedIds.isEmpty()
+            ) {
+                chats
+            } else {
+                chats.filter { chat ->
+                    chat.id !in input.hiddenIds &&
+                        (chat.id in catalog.archivedIds) == options.archived &&
+                        filter.includesFolder(catalog.folders.key(chat)) &&
+                        (!filter.cloudOnly || chat.isCloud) &&
+                        (!filter.unreadOnly || chat.id in input.unreadIds) &&
+                        when (source) {
+                            is HistorySource.Agent -> chat.agent == source.kind
+                            HistorySource.Teams -> input.teamLookup.isMemberChat(chat.id)
+                            else -> true
+                        }
+                }
             }
             val query = options.query
             // A title or status change needs only the affected session slots.
             // Changes to order, membership, grouping or search use the keyed merge below.
             if (previous != null && query.isBlank() && previous.input.options == options &&
                 previous.input.days.today == input.days.today && previous.input.pinned == input.pinned &&
+                previous.input.hiddenIds == input.hiddenIds && previous.input.unreadIds == input.unreadIds &&
+                previous.input.teamLookup === input.teamLookup &&
                 previous.input.teams == input.teams && previous.catalog.folders === catalog.folders &&
                 previous.candidates.size == candidates.size
             ) {
@@ -153,14 +195,19 @@ internal class HistorySnapshot private constructor(
             val filtered = if (query.isBlank()) candidates else candidates.filter {
                 it.title.contains(query, true) || it.subagentRole?.contains(query, true) == true
             }
-            val includeTeams = options.teamsEnabled && !options.archived && filter.includesFolder(NO_FOLDER) &&
+            val includeTeams = options.teamsEnabled && !options.archived && !filter.cloudOnly &&
+                filter.includesFolder(NO_FOLDER) &&
                 (source == HistorySource.All || source == HistorySource.Teams)
             val teams = if (!includeTeams) emptyList() else input.teams.filter { chat ->
-                chat.kind != ChatKind.SIDE && (query.isBlank() || chat.title.contains(query, true) ||
-                    chat.memberIds.any { TeamCore.member(it)?.name?.contains(query, true) == true })
+                chat.kind != ChatKind.SIDE &&
+                    (!filter.unreadOnly || chat.id in input.unreadIds) &&
+                    (query.isBlank() || chat.title.contains(query, true) ||
+                        chat.memberIds.any { input.teamLookup.memberName(it)?.contains(query, true) == true })
             }.newestFirst { it.updatedAt }
             val side = if (!includeTeams || source != HistorySource.Teams) emptyList() else input.teams.filter {
-                it.kind == ChatKind.SIDE && (query.isBlank() || it.title.contains(query, true))
+                it.kind == ChatKind.SIDE &&
+                    (!filter.unreadOnly || it.id in input.unreadIds) &&
+                    (query.isBlank() || it.title.contains(query, true))
             }.newestFirst { it.updatedAt }
             val tree = HistoryTree(filtered, teams, side, input.pinned, catalog.folders, options.grouped, input.days)
             val rows = tree.rows(options.parents, options.groups, previous?.rows)
@@ -179,15 +226,21 @@ internal fun rememberHistorySnapshot(
     teams: List<TeamChat>,
     pinned: Set<String>,
     options: HistoryOptions,
-    isOpen: Boolean
+    isOpen: Boolean,
+    hiddenIds: Set<String> = emptySet(),
+    unreadIds: Set<String> = emptySet(),
+    teamLookup: HistoryTeamLookup = HistoryTeamLookup.None,
 ): HistorySnapshot {
     // A burst of search input or streaming refreshes must not occupy the entire
     // Default pool. Queued builds cancelled before dispatch do no work.
     val worker = remember { Dispatchers.Default.limitedParallelism(1) }
     val days = remember(isOpen) { HistoryDays() }
-    val input = remember(HistoryRef(conversations), HistoryRef(jarvis), HistoryRef(teams),
-        HistoryRef(pinned), options, days.today) {
-        HistoryInput(conversations, jarvis, teams, pinned, options, days)
+    val input = remember(
+        HistoryRef(conversations), HistoryRef(jarvis), HistoryRef(teams),
+        HistoryRef(pinned), HistoryRef(hiddenIds), HistoryRef(unreadIds),
+        HistoryRef(teamLookup), options, days.today
+    ) {
+        HistoryInput(conversations, jarvis, teams, pinned, options, days, hiddenIds, unreadIds, teamLookup)
     }
     // Stay subscribed while closed. A normal open, a selection or a status
     // indicator update does not start another build. A newer request cancels
@@ -198,7 +251,8 @@ internal fun rememberHistorySnapshot(
         val result = withContext(worker) { HistorySnapshot.build(input, previous) }
         val old = previous?.input?.options
         if (old != null && (old.query != options.query || old.filter != options.filter ||
-                old.grouped != options.grouped || old.archived != options.archived)) {
+                old.grouped != options.grouped || old.archived != options.archived ||
+                old.accountScope != options.accountScope)) {
             // Reset together with the new rows, never scroll the old results first.
             state.list.requestScrollToItem(0)
         }
