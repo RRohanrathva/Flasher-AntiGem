@@ -38,9 +38,9 @@ internal fun SettingsDirectory(
     val groups: List<Pair<String?, List<SettingsRowItem>>> = when (section) {
         FLOATING_PILLS -> listOf(
             null to listOf(
+                link(PILL_OVERVIEW, Icons.Outlined.TouchApp),
                 link(PILL_HANDLE, SettingsHomeIcons.Pills),
                 link(PILL_PAGES, SettingsHomeIcons.Order),
-                link(PILL_OVERVIEW, SettingsHomeIcons.Home),
                 link(PILL_POSITION, Icons.Outlined.Lock)
             )
         )

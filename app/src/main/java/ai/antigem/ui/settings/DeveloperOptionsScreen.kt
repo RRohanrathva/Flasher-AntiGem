@@ -205,10 +205,12 @@ internal fun DeveloperOptionsScreen(
 /** The setup again, its answers filled in from how the app is now (so finishing it unchanged keeps everything). */
 private suspend fun replaySetup(context: Context) {
     val app = context.applicationContext
+    val prefs = ai.antigem.data.preferences.AuthPreferences(app)
     val agents = ai.antigem.data.agent.AgentPreferences.enabledSync(app)
-    val gemmy = ai.antigem.data.preferences.AuthPreferences(app).isGemmyEnabled.first()
+    val gemmy = prefs.isGemmyEnabled.first()
+    val savedStyle = prefs.terminalLauncherStyle.first()
     val launcher = ai.antigem.data.preferences.TerminalLauncherManager
-    ai.antigem.ui.onboarding.FirstSetup.replay(agents, gemmy, launcher.isLauncherEnabled(app), launcher.getLauncherStyle(app))
+    ai.antigem.ui.onboarding.FirstSetup.replay(agents, gemmy, launcher.isLauncherEnabled(app), launcher.getLauncherStyle(app, savedStyle))
 }
 
 /** Closes the app and opens it again (as the network inspector's restart does). */

@@ -1,5 +1,18 @@
 package ai.antigem.data.preferences
 
+/** The stored strings predate the single tap-action choice. OFF disables only overview. */
+internal enum class PillMode(val stored: String) {
+    ICONS("OFF"), OVERVIEW("SWITCHER"), BOTH("OWN_PILL");
+
+    val hasPanel get() = this != OVERVIEW
+    val hasOverview get() = this != ICONS
+    val separateOverview get() = this == BOTH
+
+    companion object {
+        fun from(stored: String) = entries.firstOrNull { it.stored == stored } ?: ICONS
+    }
+}
+
 enum class EdgeHandleDesign { CAPSULE, COMPACT_PILL, SLIM_NOTCH, HALF_MOON, DUAL_LINE, EDGE_BAR }
 enum class EdgeExpansion { ANCHORED, INLINE, DETACHED, UNIFIED }
 

@@ -23,6 +23,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -36,7 +37,8 @@ internal fun LauncherSettings() {
     var launcher by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     if (LocalSettingsReady.current) LaunchedEffect(context) {
         launcher = withContext(Dispatchers.IO) {
-            manager.isLauncherEnabled(context) to manager.getLauncherStyle(context)
+            val savedStyle = prefs.terminalLauncherStyle.first()
+            manager.isLauncherEnabled(context) to manager.getLauncherStyle(context, savedStyle)
         }
     }
     val (enabled, style) = launcher ?: run {
@@ -52,7 +54,10 @@ internal fun LauncherSettings() {
             SettingsSwitch(L.settings.dialog.separateTerminalAppIcon, enabled, { on ->
                 manager.applyLauncherSetting(context, on, style)
                 launcher = on to style
-                scope.launch { prefs.setTerminalLauncherEnabled(on) }
+                scope.launch {
+                    prefs.setTerminalLauncherStyle(style)
+                    prefs.setTerminalLauncherEnabled(on)
+                }
             }, hint = L.settings.dialog.showADedicatedTerminalIconOn)
         }
         if (enabled) SearchableSetting(SettingsSection.HOME_TERMINAL, L.settings.dialog.launcherIconNameStyle,

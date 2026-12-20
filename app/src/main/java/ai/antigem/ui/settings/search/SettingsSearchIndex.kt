@@ -59,6 +59,9 @@ internal class SettingsSearchIndex(entries: List<SettingsIndexEntry>) {
 
     fun byId(id: String): SettingsIndexEntry? {
         items.firstOrNull { it.e.id == id }?.let { return it.e }
+        if (id == "PILL_OVERVIEW/settings.switcherOverviewSettings.openItWith" ||
+            id == "FLOATING_PILLS/settings.switcherOverviewSettings.openItWith")
+            return byId("PILL_OVERVIEW/settings.switcherOverviewSettings.pageOverview")
         if (id == "STEM_RENDERING/settings.stemRendering.guideSyntaxAndLiveExamples") return byId("page:STEM_RENDERING")
         if (id == "APPEARANCE/settings.dialog.livePreview" || id == "APPEARANCE/settings.modern.art")
             return byId("page:APPEARANCE")

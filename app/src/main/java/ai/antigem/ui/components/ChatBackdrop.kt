@@ -24,7 +24,7 @@ import top.yukonga.miuix.kmp.material.*
 
 /** The two floating navigation controls live above the pages. Share the
  * visible pane's source, never a capture containing either floating control. */
-internal class NavigationGlass(val mode: AppViewMode, val page: ChatBackdrop?) {
+internal class NavigationGlass(val mode: AppViewMode?, val page: ChatBackdrop?) {
     var chat by mutableStateOf<ChatBackdrop?>(null)
     var historyVisible by mutableStateOf(false)
     val backdrop get() = if (mode == AppViewMode.CHAT) chat.takeUnless { historyVisible } else page
@@ -33,9 +33,10 @@ internal class NavigationGlass(val mode: AppViewMode, val page: ChatBackdrop?) {
 internal val LocalNavigationGlass = compositionLocalOf<NavigationGlass?> { null }
 
 @Composable
-internal fun rememberNavigationGlass(mode: AppViewMode, overview: Boolean): NavigationGlass? {
+internal fun rememberNavigationGlass(mode: AppViewMode?, overview: Boolean): NavigationGlass? {
     if (overview || mode == AppViewMode.PRIVATE_SPACE ||
         !ModernUi.effects || !ModernUi.effectsAvailable(LocalView.current)) return null
+    // A null active mode belongs to Settings. Only its foreground scaffold records that layer.
     // Chat records its content. History is always solid. Native editors, terminals
     // and WebViews use a themed backing rather than sampling a different layer.
     val page = when (mode) {

@@ -292,7 +292,7 @@ internal fun LayoutKey(section: SettingsSection, items: List<String>, floating: 
     handle: String, pages: List<String>, orientation: String) {
     val edge = rememberFloatingSwitcherStyle() == "RIGHT_EDGE"
     val network by ai.antigem.data.netcap.NetcapFeature.active.collectAsState()
-    SettingsPreview(label = L.settings.alpha.layout) {
+    SettingsPreview(label = if (section == FLOATING_PILLS) L.settings.personal.pillSetup else L.settings.alpha.layout) {
         if (section == CHAT_NAVIGATION) {
             HeaderSample(items, floating, telemetry)
             SettingsRule(0.dp)

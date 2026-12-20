@@ -20,7 +20,7 @@
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
 | [8 · Settings redesign](08-settings.md) | 8.0–8.0A complete · 8.0B implemented · 8.1 home inspected · 8.2 implemented · 8.3 and 8.4 implemented · 8.5–8.11 source passes | 8.2–8.11 awaiting compilation and phone review. Partial 8.0B main-window coverage. N09 fix and wider 8.1 checks pending |
 | [8.alpha · One choice at a time](08-settings/alpha.md) | α1–α8 in source | Pending manual review, uncompiled |
-| [Navigation pill customization](#2026-12-20--navigation-pill-customization) | Six edge handles, four layouts, idle opacity, independent sizes and a local preview | Compilation and phone review pending |
+| [Navigation pill customization](#2026-12-20--navigation-pill-customization) | Six handles, four layouts, independent sizing and [tap actions in Settings](#2026-12-20--pill-tap-actions-and-settings) | Compilation and phone review pending |
 | [Liquid glass and preview](#2026-12-20--liquid-glass-and-preview) | Optional Android rendering and [percentage blur](#2026-12-20--percentage-blur) in source | Compilation and phone review pending |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
@@ -33,6 +33,14 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · Pill tap actions and Settings
+
+Navigation pills opens with Tap action & overview, Main pill & icons, Pages & order, and Position & lock. The Current setup diagram pairs each active pill with the page icons or overview it opens. One radio group replaces the overview switch and access menu. The three saved values keep their meanings. In two-pill mode the position trial can show either control. Dragging inside the trial stays local.
+
+Removed the Settings-only edge grips. The regular pills keep their saved positions, styles and gestures across Settings visits. The active scaffold shares its page with the pill glass. Compared the grouped choices in [Eta SettingsScreen.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt) and the floating control in [AgentChatBody.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L943-L962) (GPLv3). AntiGem retains its Settings cards, physical edge anchoring and separate overview shortcut.
+
+Added source tests for the saved modes and old search results. Compilation, tests and phone review remain pending. Check all three tap actions, switching while expanded, opening Settings from each pane, drag versus trial drag, lock, Back, TalkBack, RTL, search and glass with both pills visible.
 
 ### 2026-12-20 · Navigation pill customization
 

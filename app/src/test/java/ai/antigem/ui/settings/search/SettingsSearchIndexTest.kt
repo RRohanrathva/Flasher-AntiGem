@@ -23,6 +23,15 @@ class SettingsSearchIndexTest {
 
     private fun ids(q: String) = index.search(q).map { it.entry.id }
 
+    @Test fun oldOverviewAccessResultsFindTheNewTapChoice() {
+        val action = SettingsIndexEntry("PILL_OVERVIEW/settings.switcherOverviewSettings.pageOverview",
+            SettingsSection.PILL_OVERVIEW, null, "What a tap opens", null, "", null, Kind.SETTING, "Navigation pills")
+        val pills = SettingsSearchIndex(listOf(action))
+        for (section in listOf("PILL_OVERVIEW", "FLOATING_PILLS")) {
+            assertEquals(action, pills.byId("$section/settings.switcherOverviewSettings.openItWith"))
+        }
+    }
+
     @Test fun titlePrefixMatches() = assertEquals(listOf("vib", "vibn"), ids("vib").sorted())
 
     @Test fun everyWordMustMatch() = assertEquals(listOf("vibn"), ids("vibrate needs"))

@@ -42,18 +42,20 @@ object TerminalLauncherManager {
 
     /**
      * Inspects the Android PackageManager directly to determine which style alias is active.
+     * When neither alias is enabled, returns [fallbackStyle] so a saved preference is not lost.
      */
-    fun getLauncherStyle(context: Context): String {
+    fun getLauncherStyle(context: Context, fallbackStyle: String = STYLE_ANTITERM): String {
         return try {
             val pm = context.packageManager
             val classicState = pm.getComponentEnabledSetting(getClassicTermComponent(context))
-            if (classicState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
-                STYLE_TERMUX
-            } else {
-                STYLE_ANTITERM
+            val antiTermState = pm.getComponentEnabledSetting(getAntiTermComponent(context))
+            when {
+                classicState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> STYLE_TERMUX
+                antiTermState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> STYLE_ANTITERM
+                else -> fallbackStyle
             }
         } catch (_: Exception) {
-            STYLE_ANTITERM
+            fallbackStyle
         }
     }
 

@@ -94,7 +94,14 @@ internal fun SettingsScaffold(
     val glassEnabled = ModernUi.effects && ModernUi.effectsAvailable(LocalView.current)
     val available = active && glassEnabled
     val surface = MaterialTheme.colorScheme.surface
-    val page = if (available && (underBar || menu != null || overlays.sheets > 0)) rememberPane(surface) else null
+    // The pill and header share the active Settings page, never a pane behind it.
+    val navigation = LocalNavigationGlass.current
+    val page = when {
+        !available -> null
+        navigation != null && navigation.mode == null -> navigation.page
+        underBar || menu != null || overlays.sheets > 0 -> rememberPane(surface)
+        else -> null
+    }
     val interactive = active && menu == null && overlays.sheets == 0
     LaunchedEffect(active) { if (!active) overlays.menu?.dismiss() }
     CompositionLocalProvider(

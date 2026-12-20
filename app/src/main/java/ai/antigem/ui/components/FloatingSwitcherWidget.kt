@@ -139,7 +139,6 @@ fun FloatingSwitcherWidget(
     tapOpensOverview: Boolean = false, // a tap calls onOpenOverview instead of opening the icon panel
     positionLocked: Boolean = false, // dragging moves nothing (Settings → Appearance or the panel's lock button)
     onPositionLockedChange: ((Boolean) -> Unit)? = null, // null: no lock button in the open panel
-    settingsEdge: Boolean = false,
     edgeHandleStyle: Boolean = false, // true: slim vertical tab flush against the right screen edge (Mode 2b)
     showLockButtonInPanel: Boolean = true, // true: show the lock button inside the expanded panel
     longPressLockEnabled: Boolean = false, // true: long-pressing the collapsed pill/handle locks or unlocks it
@@ -163,10 +162,6 @@ fun FloatingSwitcherWidget(
     bottomAreaTopPx: () -> Float? = { null },
     modifier: Modifier = Modifier
 ) {
-    // Keep both switcher shortcuts in the empty outer gutters in Settings. A drag
-    // here only changes height. The saved horizontal position belongs to other panes.
-    val edge = settingsEdge || edgeHandleStyle
-    val leftEdge = settingsEdge && handleIconOverride != null
     // Coordinates use screen pixels. Each surface applies only its own scale.
     val baseDensity = LocalDensity.current
     val density = Density(baseDensity.density * appearance.pillScale, baseDensity.fontScale)
@@ -183,7 +178,11 @@ fun FloatingSwitcherWidget(
     val gestureScope = rememberCoroutineScope()
     // The collapsed pill's press ripple: its touch goes through the gesture handler, not a clickable, so it sends these
     val pillInteractionSource = remember { MutableInteractionSource() }
-    LaunchedEffect(edge, settingsEdge) { isExpanded = false }
+    // A settings change can replace the panel action while the dock is open.
+    LaunchedEffect(edgeHandleStyle, tapOpensOverview) {
+        isExpanded = false
+        hitState.tapExpandPending = false
+    }
 
     // Position model:
     // - pillX/pillY = top-left of the COLLAPSED pill inside the container (this is what is persisted).
@@ -191,7 +190,7 @@ fun FloatingSwitcherWidget(
     //   re-evaluated while collapsed (init, drag end while collapsed, collapse), never from the expanded size,
     //   so expanding/collapsing can't flip sides and the arrow stays under the finger.
     val defaultPillPx = with(density) { 44.dp.toPx() }
-    val doubleTapRadiusPx = with(if (edge) baseDensity else density) { 48.dp.toPx() }
+    val doubleTapRadiusPx = with(if (edgeHandleStyle) baseDensity else density) { 48.dp.toPx() }
     var collapsedSize by remember { mutableStateOf(IntSize(defaultPillPx.roundToInt(), defaultPillPx.roundToInt())) }
     var widgetSize by remember { mutableStateOf(IntSize.Zero) }
     var pillX by remember { mutableFloatStateOf(0f) }
@@ -241,8 +240,8 @@ fun FloatingSwitcherWidget(
     val currentOnOpenOverview by rememberUpdatedState(onOpenOverview)
     val currentPositionLocked by rememberUpdatedState(positionLocked)
     val currentOnPositionLockedChange by rememberUpdatedState(onPositionLockedChange)
-    val currentEdgeHandleStyle by rememberUpdatedState(edge)
-    val swipeEdge by rememberUpdatedState(edgeHandleStyle && !settingsEdge && !tapOpensOverview)
+    val currentEdgeHandleStyle by rememberUpdatedState(edgeHandleStyle)
+    val swipeEdge by rememberUpdatedState(edgeHandleStyle && !tapOpensOverview)
     val currentLongPressLockEnabled by rememberUpdatedState(longPressLockEnabled)
     val currentLongPressLockMs by rememberUpdatedState(longPressLockMs)
     val currentSavedPosXRatio by rememberUpdatedState(savedPosXRatio)
@@ -311,7 +310,7 @@ fun FloatingSwitcherWidget(
         // Top-left of a widget of size w x h, positioned from the anchored corner of the pill, clamped on screen.
         fun widgetTopLeft(w: Int, h: Int): Pair<Float, Float> {
             if (currentEdgeHandleStyle) {
-                val x = if (leftEdge && !isExpanded) 0f else maxXFor(w)
+                val x = maxXFor(w)
                 val rawY = if (isExpanded) pillY + (collapsedSize.height - h) / 2f else pillY
                 return x to rawY.coerceIn(currentMinY, maxOf(currentMinY, maxYFor(h)))
             }
@@ -378,11 +377,11 @@ fun FloatingSwitcherWidget(
 
         // Restore from saved ratio on first layout, on rotation/resize, and when the saved value changes
         // externally (e.g. "Reset position" in settings). Re-applying our own saved value is a no-op.
-        LaunchedEffect(containerW, ratioH, savedPosXRatio, savedPosYRatio, collapsedSize, edge, settingsEdge) {
+        LaunchedEffect(containerW, ratioH, savedPosXRatio, savedPosYRatio, collapsedSize, edgeHandleStyle) {
             if (containerW > 0f && ratioH > 0f && !isDragging) {
                 val rangeX = (containerW - collapsedSize.width).coerceAtLeast(0f)
                 val rangeY = (ratioH - collapsedSize.height).coerceAtLeast(0f)
-                pillX = if (edge) rangeX else savedPosXRatio.coerceIn(0f, 1f) * rangeX
+                pillX = if (edgeHandleStyle) rangeX else savedPosXRatio.coerceIn(0f, 1f) * rangeX
                 pillY = savedPosYRatio.coerceIn(0f, 1f) * rangeY
                 if (!isExpanded) recomputeAnchors()
                 isPositionInitialized = true
@@ -675,29 +674,7 @@ fun FloatingSwitcherWidget(
             CompositionLocalProvider(LocalDensity provides surfaceDensity) {
                 val backdrop = LocalNavigationGlass.current?.backdrop
                 val pillShape = if (isExpanded) RoundedCornerShape(24.dp) else CircleShape
-                if (settingsEdge && !isExpanded) {
-                    CompositionLocalProvider(LocalDensity provides baseDensity) {
-                        val label = if (tapOpensOverview) L.components.floatingSwitcherWidget.openPageOverview
-                            else L.components.floatingSwitcherWidget.expandSwitcher
-                        Box(
-                            Modifier.systemGestureExclusion().size(if (talkBackOn) 48.dp else 22.dp, 64.dp)
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = label
-                                    onClick(label) {
-                                        if (tapOpensOverview) onOpenOverview() else expand()
-                                        true
-                                    }
-                                    customActions = listOf(CustomAccessibilityAction(L.common.back) { onNavigateBack(); true })
-                                },
-                            contentAlignment = if (leftEdge) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight
-                        ) {
-                            Box(Modifier.absolutePadding(left = 3.dp, right = 3.dp).size(5.dp, 44.dp)
-                                .clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .72f))
-                                .indication(pillInteractionSource, ripple()))
-                        }
-                    }
-                } else if (edgeHandleStyle) {
+                if (edgeHandleStyle) {
                     if (!isExpanded) {
                         val pressed by pillInteractionSource.collectIsPressedAsState()
                         val opacity by animateFloatAsState(

@@ -4,6 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SwitcherAppearanceTest {
+    @Test fun storedOverviewChoicesKeepTheirOriginalTapActions() {
+        val cases = mapOf(
+            "OFF" to Triple(true, false, false),
+            "SWITCHER" to Triple(false, true, false),
+            "OWN_PILL" to Triple(true, true, true)
+        )
+        for ((stored, expected) in cases) {
+            val mode = PillMode.from(stored)
+            assertEquals(stored, mode.stored)
+            assertEquals(expected, Triple(mode.hasPanel, mode.hasOverview, mode.separateOverview))
+        }
+        assertEquals(PillMode.ICONS, PillMode.from("unknown"))
+    }
+
     @Test fun unchangedInstallUsesTheCapsuleAndAnchoredDock() {
         assertEquals(SwitcherAppearance(), SwitcherAppearance.restored(null, null, null, null, null, null, null))
     }

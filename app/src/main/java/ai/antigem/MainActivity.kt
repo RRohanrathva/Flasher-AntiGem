@@ -313,8 +313,9 @@ class MainActivity : ComponentActivity() {
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherLongPressLockSync())
             val switcherLongPressLockMs by switcherPrefs.floatingSwitcherLongPressLockMs
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherLongPressLockMsSync())
-            val switcherTapOpensOverview = pageOverviewMode == "SWITCHER"
-            val overviewPillEnabled = pageOverviewMode == "OWN_PILL"
+            val pillMode = ai.antigem.data.preferences.PillMode.from(pageOverviewMode)
+            val switcherTapOpensOverview = !pillMode.hasPanel
+            val overviewPillEnabled = pillMode.separateOverview
             val overviewPillScale by switcherPrefs.overviewPillScale
                 .collectAsState(initial = switcherPrefs.getOverviewPillScaleSync())
             val overviewPillPosX by switcherPrefs.overviewPillPosX
@@ -324,7 +325,7 @@ class MainActivity : ComponentActivity() {
             val pageOverviewLayout by switcherPrefs.pageOverviewLayout
                 .collectAsState(initial = switcherPrefs.getPageOverviewLayoutSync())
             // the page overview can be opened (from the switcher's tap or the overview pill): record the pages for it
-            val pageOverviewInUse = switcherTapOpensOverview || overviewPillEnabled
+            val pageOverviewInUse = pillMode.hasOverview
             // Where the chat's bottom input area starts (root px); read only inside the switcher, so updates don't
             // recompose this whole screen.
             val chatBottomAreaTop = remember { mutableStateOf<Float?>(null) }
@@ -373,10 +374,10 @@ class MainActivity : ComponentActivity() {
             }
 
             // A two-finger tap opens the overview only while it is in use (Settings: the switcher pill or its own pill)
-            SideEffect { twoFingerTapEnabled = switcherTapOpensOverview || overviewPillEnabled }
+            SideEffect { twoFingerTapEnabled = pageOverviewInUse }
             // Overview turned off in Settings: free its page pictures
-            LaunchedEffect(switcherTapOpensOverview, overviewPillEnabled) {
-                if (!switcherTapOpensOverview && !overviewPillEnabled) {
+            LaunchedEffect(pageOverviewInUse) {
+                if (!pageOverviewInUse) {
                     ai.antigem.ui.components.PageSnapshots.shots.clear()
                     showPageOverview = false
                 }
@@ -538,7 +539,7 @@ class MainActivity : ComponentActivity() {
                         CompositionLocalProvider(
                             ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator,
                             ai.antigem.ui.components.LocalNavigationGlass provides
-                                ai.antigem.ui.components.rememberNavigationGlass(currentViewMode, showPageOverview),
+                                ai.antigem.ui.components.rememberNavigationGlass(history.activeMode, showPageOverview),
                             // the page overview covers the pages: their native views (terminal, editor, WebView) leave TalkBack too
                             ai.antigem.ui.components.LocalCoveredForTalkBack provides ((showPageOverview || history.top.isSettings) && talkBackOn)
                         ) {
@@ -916,7 +917,6 @@ class MainActivity : ComponentActivity() {
                                     keepScroll = pageOverviewKeepScroll
                                 )
                                 ai.antigem.ui.components.FloatingSwitcherWidget(
-                                    settingsEdge = history.top.isSettings,
                                     currentViewMode = history.activeMode,
                                     orientation = floatingSwitcherOrientation,
                                     items = floatingSwitcherItems,
@@ -977,7 +977,6 @@ class MainActivity : ComponentActivity() {
                                 if (overviewPillEnabled) {
                                     val overviewPillScope = rememberCoroutineScope()
                                     ai.antigem.ui.components.FloatingSwitcherWidget(
-                                        settingsEdge = history.top.isSettings,
                                         currentViewMode = history.activeMode,
                                         orientation = floatingSwitcherOrientation,
                                         items = floatingSwitcherItems,
@@ -1129,6 +1128,9 @@ class MainActivity : ComponentActivity() {
                                 var updateView by LocalUpdateView.current
                                 val securityReviewDone by prefsForNotices.hasCompletedSecurityReview.collectAsState(initial = true)
                                 val launcherQuestionDone by prefsForNotices.hasSeenTerminalLauncherOnboarding.collectAsState(initial = true)
+                                val savedLauncherStyle by prefsForNotices.terminalLauncherStyle.collectAsState(
+                                    initial = ai.antigem.data.preferences.TerminalLauncherManager.STYLE_ANTITERM
+                                )
                                 val gemmyIntroDone by prefsForNotices.hasSeenGemmyIntro.collectAsState(initial = true)
                                 // "Meet Gemmy" isn't asked after the setup any more (new users pick it on the setup's "Make it
                                 // yours" page). Someone from before who never answered it never saw Gemmy: it is marked as
@@ -1214,7 +1216,9 @@ class MainActivity : ComponentActivity() {
                                     // the separate Terminal icon became opt-in: asked again once, "hidden" preselected
                                     "terminal_icon" -> ai.antigem.ui.onboarding.TerminalLauncherOnboardingDialog(
                                         initialEnabled = remember { ai.antigem.data.preferences.TerminalLauncherManager.isLauncherEnabled(this@MainActivity) },
-                                        initialStyle = remember { ai.antigem.data.preferences.TerminalLauncherManager.getLauncherStyle(this@MainActivity) },
+                                        initialStyle = remember(savedLauncherStyle) {
+                                            ai.antigem.data.preferences.TerminalLauncherManager.getLauncherStyle(this@MainActivity, savedLauncherStyle)
+                                        },
                                         onConfirm = { enabled, style ->
                                             answeredNotices = answeredNotices + "terminal_icon"
                                             noticeScope.launch {
@@ -1297,8 +1301,10 @@ class MainActivity : ComponentActivity() {
         if (!prefs.takeTerminalLauncherResetSync()) return
         val launcher = ai.antigem.data.preferences.TerminalLauncherManager
         if (!launcher.isLauncherEnabled(this)) return
-        launcher.applyLauncherSetting(this, enabled = false, style = launcher.getLauncherStyle(this))
+        val previousStyle = launcher.getLauncherStyle(this)
+        launcher.applyLauncherSetting(this, enabled = false, style = previousStyle)
         lifecycleScope.launch {
+            prefs.setTerminalLauncherStyle(previousStyle)
             prefs.setTerminalLauncherEnabled(false)
             prefs.setHasSeenTerminalLauncherOnboarding(false)
         }

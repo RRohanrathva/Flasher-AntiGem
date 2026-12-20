@@ -20,7 +20,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     CHAT_JUMP({ L.settings.dialog.jumpToBottomButton }, { L.settings.dialog.jumpToBottomButtonHint }),
     PILL_HANDLE({ L.settings.personal.pillHandle }, { L.settings.personal.pillHandleHint }),
     PILL_PAGES({ L.settings.dialog.pillGroupPages }, { L.settings.personal.pillPagesHint }),
-    PILL_OVERVIEW({ L.settings.dialog.pillGroupOverview }, { L.settings.personal.pillOverviewHint }),
+    PILL_OVERVIEW({ L.settings.personal.pillAction }, { L.settings.personal.pillOverviewHint }),
     PILL_POSITION({ L.settings.personal.pillPosition }, { L.settings.personal.pillPositionHint }),
     LANGUAGE_STORE({ L.settings.language.getMore }, { L.settings.language.getMoreAbout }),
     LANGUAGE_CREATE({ L.settings.personal.languageCreate }, { L.settings.personal.languageCreateHint }),
