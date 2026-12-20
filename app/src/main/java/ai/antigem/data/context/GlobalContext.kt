@@ -56,6 +56,7 @@ object GlobalContext {
     fun init(context: Context) {
         if (sp != null) return
         val p = context.applicationContext.getSharedPreferences("global_context", Context.MODE_PRIVATE)
+        PromptVariables.init(context, p)
         filesDir = context.applicationContext.filesDir.absolutePath
         ai.antigem.data.render.RenderBundle.init(context)
         _builtInEnabled.value = p.getBoolean("builtin_enabled", true)
@@ -183,62 +184,90 @@ object GlobalContext {
         (if (e.title.isNotBlank()) "### ${e.title.trim()}\n" else "") + e.text.trim()
     }
 
-    /** The first-message context of a normal chat, or null when there is nothing to send. */
-    fun firstMessageBody(): String? {
-        val parts = mutableListOf<String>()
-        if (_builtInEnabled.value) parts += builtInText()
+    private fun firstAppBody(): String = buildList {
+        if (_builtInEnabled.value) add(builtInText())
         // Settings → STEM & diagrams: the extra blocks this chat renders (normal chats only, not Jarvis)
-        ai.antigem.data.render.RenderBundle.promptSection(canReadFiles = canReadAppFiles)?.let { parts += it }
+        ai.antigem.data.render.RenderBundle.promptSection(canReadFiles = canReadAppFiles)?.let { add(it) }
         // Settings → Language → AI replies: sent even with the built-in context off
-        ai.antigem.i18n.LanguageManager.aiReplyContext()?.let { parts += it }
-        val own = active().filter { !it.everyMessage }
-        if (own.isNotEmpty()) parts += "## The user's own instructions\n" + entriesBlock(own)
-        return parts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
+        ai.antigem.i18n.LanguageManager.aiReplyContext()?.let { add(it) }
+    }.joinToString("\n\n")
+
+    private fun firstBody(app: String, own: String): String = buildString {
+        append(app)
+        if (own.isNotEmpty()) {
+            if (isNotEmpty()) append("\n\n")
+            append("## The user's own instructions\n").append(own)
+        }
     }
 
-    /** What every message of a normal chat carries, or null. */
-    fun everyMessageBody(): String? {
-        val own = active().filter { it.everyMessage }
-        if (own.isEmpty()) return null
-        return "[The user's standing instructions, sent with every message]\n" + entriesBlock(own)
+    private fun everyBody(own: String) = "[The user's standing instructions, sent with every message]\n" + own
+
+    /** Settings previews the template. Scripts only run on send or through the explicit script preview. */
+    fun firstMessageBody(): String? =
+        firstBody(firstAppBody(), entriesBlock(active().filterNot { it.everyMessage })).ifEmpty { null }
+
+    fun everyMessageBody(): String? =
+        entriesBlock(active().filter { it.everyMessage }).takeIf { it.isNotEmpty() }?.let(::everyBody)
+
+    private fun fingerprint(first: String, own: String, config: PromptVariables.Config): String {
+        val source = if (PromptVariables.hasReference(own, config)) first + "\n" + config.version else first
+        return Integer.toHexString(source.hashCode())
     }
 
-    /** Changes whenever the first-message context changes. */
-    fun fingerprint(): String = Integer.toHexString((firstMessageBody() ?: "").hashCode())
+    fun fingerprint(): String {
+        val own = entriesBlock(active().filterNot { it.everyMessage })
+        return fingerprint(firstBody(firstAppBody(), own), own, PromptVariables.config.value)
+    }
+
+    internal class Outgoing(
+        private val intro: String?,
+        private val firstApp: String,
+        private val firstOwn: String,
+        private val everyOwn: String,
+        val fingerprint: String?,
+        private val variables: PromptVariables.Config
+    ) {
+        val needsResolution: Boolean get() =
+            PromptVariables.hasReference(firstOwn, variables) || PromptVariables.hasReference(everyOwn, variables)
+
+        suspend fun resolve(): PromptVariables.Expansion =
+            PromptVariables.expand(listOf(firstOwn, everyOwn), variables)
+
+        fun note(resolved: PromptVariables.Expansion? = null): String = buildString {
+            if (intro != null) {
+                append(intro).append("\n\n").append(firstBody(firstApp, resolved?.values?.get(0) ?: firstOwn))
+            }
+            if (everyOwn.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append(everyBody(resolved?.values?.get(1) ?: everyOwn))
+            }
+        }
+    }
 
     /**
-     * A normal chat message with the hidden context in front. [chatId]: the chat on screen (blank for a new one);
-     * [hasEarlierMessages]: the chat already has messages. Returns the prompt and, when the first-message context was
-     * included, its fingerprint (record it with [markSent] once the chat id is known).
+     * Select the context before resolving its values. A clock tick or a new script result never
+     * causes first-message context to be sent again.
      */
-    fun wrap(chatId: String?, hasEarlierMessages: Boolean, text: String, after: Boolean = false): Pair<String, String?> {
-        val first = firstMessageBody()
-        val fp = fingerprint()
+    internal fun outgoing(chatId: String?, hasEarlierMessages: Boolean): Outgoing? {
+        val entries = active()
+        val app = firstAppBody()
+        val own = entriesBlock(entries.filterNot { it.everyMessage })
+        val first = firstBody(app, own)
+        val variables = PromptVariables.config.value
+        val fp = fingerprint(first, own, variables)
         val known = chatId?.takeIf { it.isNotBlank() }?.let { id -> synchronized(sent) { sent[id] } }
         // a chat whose first prompt was undone starts over, even while its old messages may still be listed
         val fresh = !hasEarlierMessages || known == RESTARTED
-        val sendFirst = first != null && (fresh || known != fp)
-        val every = everyMessageBody()
-        if (!sendFirst && every == null) return text to null
-        val note = buildString {
-            if (sendFirst) {
-                append(
-                    when {
-                        fresh -> "[AntiGem app context: from the app the user chats through, not written by the user. Follow it for this whole chat; it is not repeated.]"
-                        known != null -> "[AntiGem app context, updated: it replaces the earlier copy in this chat. Follow it from now on.]"
-                        else -> "[AntiGem app context: from the app the user chats through. Follow it from now on in this chat.]"
-                    }
-                ).append("\n\n").append(first)
-            }
-            if (every != null) {
-                if (sendFirst) append("\n\n")
-                append(every)
-            }
+        val sendFirst = first.isNotEmpty() && (fresh || known != fp)
+        val every = entriesBlock(entries.filter { it.everyMessage })
+        if (!sendFirst && every.isEmpty()) return null
+        val intro = when {
+            !sendFirst -> null
+            fresh -> "[AntiGem app context: from the app the user chats through, not written by the user. Follow it for this whole chat; it is not repeated.]"
+            known != null -> "[AntiGem app context, updated: it replaces the earlier copy in this chat. Follow it from now on.]"
+            else -> "[AntiGem app context: from the app the user chats through. Follow it from now on in this chat.]"
         }
-        if (sendFirst && !chatId.isNullOrBlank()) markSent(chatId, fp)
-        // [after]: behind the message (one that starts with an agent's command, which must come first)
-        val wrapped = if (after) text + "\n\n" + PromptExpansion.hidden(note) else PromptExpansion.hidden(note) + text
-        return wrapped to (if (sendFirst) fp else null)
+        return Outgoing(intro, if (sendFirst) app else "", if (sendFirst) own else "", every, fp.takeIf { sendFirst }, variables)
     }
 
     fun markSent(chatId: String, fp: String) {

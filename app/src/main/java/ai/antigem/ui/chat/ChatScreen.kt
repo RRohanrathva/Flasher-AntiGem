@@ -449,6 +449,8 @@ fun ChatScreen(
     // cached by the background row builder under the id of the chat we just switched to.
     val handoff by viewModel.dmHandoff.collectAsState()
     val teamDm = handoff?.takeIf { it.owns(currentConv) }
+    val contextSend by viewModel.contextSend.collectAsState()
+    val returnedContextDrafts by viewModel.returnedContextDrafts.collectAsState()
     val messages by remember(screenFeedState) { derivedStateOf(referentialEqualityPolicy()) {
         val chat = currentConv
         val rows = viewModel.messagesForChat(chat, screenFeedState.value.messages)
@@ -1003,6 +1005,14 @@ fun ChatScreen(
         (teamDm.nativeId == null || teamDm.confirmed(conversationKey, screenFeedState.value.messages))) {
         LaunchedEffect(teamDm) {
             viewModel.consumeTeamDm(teamDm)?.let { unsent ->
+                val draft = inputState.text.toString()
+                inputState.setTextAndPlaceCursorAtEnd(listOf(unsent, draft).filter { it.isNotBlank() }.joinToString("\n"))
+            }
+        }
+    }
+    LaunchedEffect(conversationKey, draftKey, activeDraftKey, returnedContextDrafts) {
+        if (draftKey == activeDraftKey && conversationKey == activeConversationKey) {
+            viewModel.takeContextDraft()?.let { unsent ->
                 val draft = inputState.text.toString()
                 inputState.setTextAndPlaceCursorAtEnd(listOf(unsent, draft).filter { it.isNotBlank() }.joinToString("\n"))
             }
@@ -2154,6 +2164,31 @@ fun ChatScreen(
     val chatAccessories: @Composable ColumnScope.() -> Unit = {
         // Active Read Aloud Mini-Bar (Pause / Stop / Speed for both full replies and selected text)
         ai.antigem.ui.components.ChatReadAloudBar(visible = !inputExpanded)
+
+        contextSend?.takeIf(viewModel::ownsContextSend)?.let { pending ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Row(
+                    Modifier.padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text(L.chat.screen.preparingContext, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.labelMedium)
+                        if (pending.text.isNotBlank()) Text(
+                            pending.text.take(240), style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = viewModel::cancelContextSend) { Text(L.common.cancel) }
+                }
+            }
+        }
 
         // Dynamic Bridge / Project / Model Initialization Banner
         AnimatedVisibility(

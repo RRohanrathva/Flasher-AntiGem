@@ -1472,6 +1472,14 @@ Source changes only. No build, install or tests. Next phone review should cover 
 
 The three-line trigger uses the plain Browser toolbar button. The grouped rows and Reload blend the theme foreground over the sheet color, avoiding the black canvas fallback. This refines the preceding Eta adaptation. Source only. Phone review in black, dark and light themes remains pending.
 
+### 2026-12-20 · 8.8 · Context variables
+
+Compared the grouped Settings controls and the composer queue strip in the local checkout of [Mangi-11/Eta 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95) (GPLv3), in `ui/screens/settings/SettingsScreen.kt` and `ui/components/chat/AgentChatInputBar.kt`. AntiGem uses the shared Settings card and switch for the opt-in control and puts sending progress in the existing composer accessory area. The context preview shows the template. The variable editor offers an explicit script preview.
+
+Variables apply to saved personal context in ordinary agent chats. First-message delivery compares templates and saved definitions. A send bounds the number of substitutions, script runs, script output and wait time. Cancel restores the composer draft or keeps a queued message available for retry.
+
+Source changes only. Android compilation, device review and the slow-script send path remain unverified.
+
 ### Entry template
 
 - **Date and phase** — …

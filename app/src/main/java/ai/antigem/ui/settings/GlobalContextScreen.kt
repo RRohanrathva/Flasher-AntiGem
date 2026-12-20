@@ -61,6 +61,9 @@ fun GlobalContextScreen() {
                 SettingsSection.GLOBAL_CONTEXT, L.settings.alpha.preview, keywords = "prompt first every message"
             )) { Text(L.settings.alpha.preview) }
             if (expanded) {
+                if (ai.antigem.data.context.PromptVariables.config.collectAsState().value.enabled) {
+                    Text(L.settings.contextVariables.previewHint, style = MaterialTheme.typography.bodySmall, color = muted)
+                }
                 val first = remember(entries, builtInOn, place) { GlobalContext.firstMessageBody() }
                 val every = remember(entries) { GlobalContext.everyMessageBody() }
                 if (first == null && every == null) Text(L.settings.agents.empty)
@@ -72,6 +75,8 @@ fun GlobalContextScreen() {
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        ContextVariablesCard()
         Spacer(Modifier.height(12.dp))
 
         // ----- built-in -----
