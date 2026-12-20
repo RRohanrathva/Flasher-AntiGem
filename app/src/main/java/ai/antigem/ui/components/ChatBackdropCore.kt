@@ -1,7 +1,6 @@
 package ai.antigem.ui.components
 
 import ai.antigem.theme.AppColors
-import ai.antigem.theme.GlassStrength
 import ai.antigem.theme.LocalUiSurfaceConfig
 import ai.antigem.theme.adjustBlur
 import ai.antigem.theme.isAppInDarkTheme
@@ -49,6 +48,10 @@ import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.EdgeStroke
+import top.yukonga.miuix.kmp.material.GlassMaterial
+import top.yukonga.miuix.kmp.material.GlassShadow
+import top.yukonga.miuix.kmp.material.GlassStyle
 import top.yukonga.miuix.kmp.material.GlassDefaults
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassMaterials
@@ -134,8 +137,8 @@ private fun BoxScope.ChatBand(capture: Modifier) {
     val surface = MaterialTheme.colorScheme.surface
     val page = LocalChatPage.current
     val overhang = chatHeaderOverhang()
-    val strength = LocalUiSurfaceConfig.current.strength
-    val paint = if (page == null) {
+    val blurPercent = LocalUiSurfaceConfig.current.blurPercent
+    val paint = if (page == null || blurPercent == 0) {
         // Without progressive blur, the feed would be legible through the project
         // and title. Keep the entire measured header opaque and fade only below it.
         Modifier.drawWithCache {
@@ -158,7 +161,7 @@ private fun BoxScope.ChatBand(capture: Modifier) {
         Modifier.progressiveTextureBlur(
             backdrop = page,
             shape = RectangleShape,
-            blurRadius = GlassTopAppBarDefaults.ProgressiveBlurRadius.value * strength.factor,
+            blurRadius = GlassTopAppBarDefaults.ProgressiveBlurRadius.value * (blurPercent / 100f),
             gradient = ProgressiveBlur.Top.copy(curve = .25f),
             colors = BlurDefaults.blurColors(blendColors = tint)
         ).background(gradient)
@@ -170,27 +173,48 @@ private fun BoxScope.ChatBand(capture: Modifier) {
     }.then(capture).then(paint))
 }
 
+/** One optical treatment for panels and buttons. Only sample layers below the controls. */
+@Composable
+internal fun Modifier.appGlassPanel(
+    backdrop: Backdrop,
+    shape: GlassShape,
+    style: GlassStyle,
+    material: GlassMaterial?,
+    stroke: EdgeStroke?,
+    shadow: GlassShadow? = GlassShadows.Regular,
+    alpha: Float = 1f,
+): Modifier {
+    val config = LocalUiSurfaceConfig.current
+    val liquid = config.liquid
+    val body = material?.adjustBlur(config.blurPercent)
+    if (liquid == null) {
+        return glassPanel(backdrop, shape, style, alpha, body, stroke, shadow, shading = false)
+    }
+    val surface = MaterialTheme.colorScheme.surface
+    val lens = remember(liquid, style, surface) { liquid.style(style, surface) }
+    // Preserve the difference between popup and control blur, but leave detail for the rim to bend.
+    val thin = remember(body) { body?.copy(blurRadius = body.blurRadius * .3f) }
+    return glassPanel(backdrop, shape, lens, alpha, thin, stroke, shadow, shading = true)
+}
+
 @Composable
 internal fun Modifier.uiGlassPanel(
-    page: ChatBackdrop,
+    page: Backdrop,
     shape: CornerBasedShape,
     opacity: Float = 1f,
-    strength: GlassStrength = LocalUiSurfaceConfig.current.strength,
     popup: Boolean = false
 ): Modifier {
     val dark = isAppInDarkTheme()
     val outline = remember(shape) {
         GlassShape(shape.topStart, shape.topEnd, shape.bottomEnd, shape.bottomStart, smoothing = 0f)
     }
-    return glassPanel(
+    return appGlassPanel(
         backdrop = page,
         shape = outline,
         style = GlassDefaults.style(dark),
         alpha = opacity,
-        material = (if (popup) GlassMaterials.popupViewGlass(dark) else GlassMaterials.puredThinGlass(dark)).adjustBlur(strength),
+        material = if (popup) GlassMaterials.popupViewGlass(dark) else GlassMaterials.puredThinGlass(dark),
         stroke = GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark),
-        shadow = GlassShadows.Regular,
-        shading = false
     )
 }
 
@@ -211,7 +235,7 @@ internal fun Modifier.uiSurfacePanel(
 ): Modifier {
     val config = LocalUiSurfaceConfig.current
     return if (backdrop != null && shape is CornerBasedShape && config.live) {
-        uiGlassPanel(backdrop, shape, opacity, config.strength, popup)
+        uiGlassPanel(backdrop, shape, opacity, popup)
     } else {
         uiFlatSurface(shape, opacity)
     }

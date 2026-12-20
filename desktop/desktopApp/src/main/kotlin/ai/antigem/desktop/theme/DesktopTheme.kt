@@ -120,7 +120,7 @@ internal fun DesktopTheme(
         UiSurfaceConfig(
             effects = normalized.blurEffects,
             effectsAvailable = effectsAvailable,
-            strength = normalized.resolvedStrength(),
+            blurPercent = normalized.resolvedStrength().percent,
             menuMotion = normalized.menuMotion && !normalized.reducedMotion,
             motionSupported = true,
         )

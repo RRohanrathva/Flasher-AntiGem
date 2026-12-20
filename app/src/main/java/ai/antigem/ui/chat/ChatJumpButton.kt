@@ -28,7 +28,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.material.GlassDefaults
@@ -106,9 +105,8 @@ internal fun BoxScope.ChatJumpButton(
             }
             val page = LocalChatPage.current
             if (page != null && config.defaultOpacity == 1f) {
-                GlassIconButton(
-                    onClick = { if (visible) onJump() }, backdrop = page, shadow = shadow,
-                    material = top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults.buttonMaterial().adjustBlur(),
+                ChatCircleButton(
+                    onClick = { if (visible) onJump() }, backdrop = page,
                     size = 40.dp, modifier = motion, content = arrow
                 )
             } else {

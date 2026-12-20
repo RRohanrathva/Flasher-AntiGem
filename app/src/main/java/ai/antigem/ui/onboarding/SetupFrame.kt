@@ -5,7 +5,7 @@ package ai.antigem.ui.onboarding
 import ai.antigem.theme.ModernUi
 import ai.antigem.ui.components.ChatBackdrop
 import ai.antigem.ui.components.capturePage
-import ai.antigem.ui.components.livePanel
+import ai.antigem.ui.components.uiGlassPanel
 import ai.antigem.ui.components.rememberPane
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,7 +37,7 @@ private val LocalSetupActionPage = compositionLocalOf<ChatBackdrop?> { null }
 @Composable
 internal fun Modifier.setupGlass(radius: Int, source: ChatBackdrop? = LocalSetupActionPage.current): Modifier {
     val shape = RoundedCornerShape(radius.dp)
-    if (source != null) return livePanel(source, shape).clip(shape)
+    if (source != null) return uiGlassPanel(source, shape).clip(shape)
     val colors = MaterialTheme.colorScheme
     return clip(shape).background(colors.surfaceContainer)
         .border(.5.dp, colors.outline.copy(alpha = .5f), shape)

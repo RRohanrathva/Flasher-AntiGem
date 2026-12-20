@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
-import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.*
 
 /** The page is captured under the footer fade. Keep the outer shadow out of any Surface clip. */
@@ -59,11 +58,11 @@ internal fun Modifier.composerPanel(voice: Boolean, cancelling: Boolean): Modifi
             else colors.surfaceContainer
         return clip(shape).background(fill).border(width, rim, shape)
     }
-    return glassPanel(
+    return appGlassPanel(
         backdrop = page, shape = shape, style = GlassDefaults.style(dark),
-        material = GlassMaterials.puredThinGlass(dark).adjustBlur(),
+        material = GlassMaterials.puredThinGlass(dark),
         stroke = GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark),
-        shadow = GlassShadows.Regular, shading = false
+        shadow = GlassShadows.Regular
     ).then(if (rim.alpha > 0f) Modifier.border(width, rim, shape) else Modifier)
 }
 

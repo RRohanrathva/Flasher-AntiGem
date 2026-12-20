@@ -20,7 +20,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
-import top.yukonga.miuix.kmp.glass.glassPanel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -70,7 +69,7 @@ import ai.antigem.theme.QuotaGreen
 import ai.antigem.ui.components.AgyAccent
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.i18n.L
-import ai.antigem.ui.components.adjustBlur
+import ai.antigem.ui.components.appGlassPanel
 
 private data class SlashGroup(val title: String, val icon: ImageVector, val color: Color)
 
@@ -125,9 +124,9 @@ fun SlashCommandOverlay(
     val shape = GlassPopupDefaults.shape()
     val panel = if (page != null) {
         val visuals = GlassPopupDefaults.visuals()
-        Modifier.glassPanel(
-            backdrop = page, shape = shape, style = visuals.style, material = visuals.material?.adjustBlur(),
-            stroke = visuals.stroke, shadow = visuals.shadow, alpha = visuals.alpha, shading = false
+        Modifier.appGlassPanel(
+            backdrop = page, shape = shape, style = visuals.style, material = visuals.material,
+            stroke = visuals.stroke, shadow = visuals.shadow, alpha = visuals.alpha
         )
     } else {
         Modifier.shadow(8.dp, shape).clip(shape).background(colors.surfaceContainer)

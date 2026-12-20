@@ -118,12 +118,12 @@ class DesktopThemeTest {
     @Test
     fun glassStrengthAdjustsBlurRadiusProportionally() {
         val base = GlassMaterials.puredThinGlass(isDark = false)
-        val light = base.adjustBlur(GlassStrength.LIGHT)
-        val standard = base.adjustBlur(GlassStrength.STANDARD)
-        val strong = base.adjustBlur(GlassStrength.STRONG)
-        assertEquals(base.blurRadius.value * GlassStrength.LIGHT.factor, light.blurRadius.value, 0.001f)
+        val light = base.adjustBlur(GlassStrength.LIGHT.percent)
+        val standard = base.adjustBlur(GlassStrength.STANDARD.percent)
+        val strong = base.adjustBlur(GlassStrength.STRONG.percent)
+        assertEquals(base.blurRadius.value * .45f, light.blurRadius.value, 0.001f)
         assertEquals(base.blurRadius.value, standard.blurRadius.value, 0.001f)
-        assertEquals(base.blurRadius.value * GlassStrength.STRONG.factor, strong.blurRadius.value, 0.001f)
+        assertEquals(base.blurRadius.value * 1.6f, strong.blurRadius.value, 0.001f)
     }
 
     @Test

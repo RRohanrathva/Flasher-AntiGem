@@ -11,16 +11,39 @@ import androidx.compose.runtime.setValue
 
 /** Shared by the main chat, floating chat and settings. Persist names so adding options won't change a choice. */
 internal object ModernUi {
-    enum class Strength(val factor: Float) { LIGHT(.45f), STANDARD(1f), STRONG(1.6f) }
-    var strength by mutableStateOf(Strength.STANDARD)
+    var blurPercent by mutableStateOf(GlassStrength.STANDARD.percent)
         private set
+    private var liquidEnabled by mutableStateOf(false)
+    private var liquid by mutableStateOf(LiquidGlass())
+    const val LIQUID_CONFIRMATION = "iknowitmaycauselag"
+
+    fun enableLiquid(confirmation: String) {
+        if (!effects || confirmation != LIQUID_CONFIRMATION) return
+        liquidEnabled = true
+        prefs.edit().putBoolean("liquid_glass", true).apply()
+    }
+
+    fun disableLiquid() {
+        liquidEnabled = false
+        prefs.edit().putBoolean("liquid_glass", false).apply()
+    }
+
+    fun adjustLiquid(value: LiquidGlass) {
+        liquid = value
+        prefs.edit()
+            .putInt("liquid_saturation", value.saturation)
+            .putInt("liquid_refraction_dp", value.refractionDp)
+            .putInt("liquid_tint", value.tint)
+            .apply()
+    }
+
     var menuMotion by mutableStateOf(false)
         private set
     val motionSupported get() = shadersAvailable()
 
-    fun useStrength(level: Strength) {
-        strength = level
-        prefs.edit().putString("glass_strength", level.name).apply()
+    fun useBlurPercent(percent: Int) {
+        blurPercent = percent.coerceIn(0, GlassStrength.STRONG.percent)
+        prefs.edit().putString("glass_strength", blurPercent.toString()).apply()
     }
 
     fun animateMenus(value: Boolean) {
@@ -52,8 +75,16 @@ internal object ModernUi {
             prefs.edit().putBoolean("chat_effects", initial).apply()
             initial
         }
-        strength = Strength.entries.firstOrNull { it.name == prefs.getString("glass_strength", null) } ?: Strength.STANDARD
-        menuMotion = prefs.getBoolean("menu_motion", !economical && motionSupported)
+        blurPercent = readBlurPercent(prefs.getString("glass_strength", null))
+        // The legacy LIQUID migration above authorizes standard blur only.
+        liquidEnabled = effects && prefs.getBoolean("liquid_glass", false)
+        val defaults = LiquidGlass()
+        liquid = LiquidGlass(
+            prefs.getInt("liquid_saturation", defaults.saturation).coerceIn(0, LiquidGlass.MAX_SATURATION),
+            prefs.getInt("liquid_refraction_dp", defaults.refractionDp).coerceIn(0, LiquidGlass.MAX_REFRACTION),
+            prefs.getInt("liquid_tint", defaults.tint).coerceIn(0, LiquidGlass.MAX_TINT),
+        )
+        menuMotion = prefs.getBoolean("menu_motion", Build.VERSION.SDK_INT >= 35 && !economical && motionSupported)
         val savedMarker = prefs.getString("chat_agent_marker", null)
         marker = Marker.entries.firstOrNull { it.name == savedMarker } ?: Marker.HIDDEN
         monochromeFilters = prefs.getBoolean("chat_monochrome_filters", false)
@@ -62,7 +93,12 @@ internal object ModernUi {
 
     fun useEffects(value: Boolean) {
         effects = value
-        prefs.edit().putBoolean("chat_effects", value).apply()
+        val edit = prefs.edit().putBoolean("chat_effects", value)
+        if (!value) {
+            liquidEnabled = false
+            edit.putBoolean("liquid_glass", false)
+        }
+        edit.apply()
     }
 
     private fun shadersAvailable(view: View? = null) = chatEffectsAvailable(
@@ -74,9 +110,10 @@ internal object ModernUi {
     fun surfaceConfig(available: Boolean): UiSurfaceConfig = UiSurfaceConfig(
         effects = effects,
         effectsAvailable = available,
-        strength = GlassStrength.entries[strength.ordinal],
+        blurPercent = blurPercent,
         menuMotion = menuMotion,
         motionSupported = motionSupported,
+        liquid = if (effects && available && liquidEnabled) liquid else null,
     )
 
     fun chooseMarker(value: Marker) {

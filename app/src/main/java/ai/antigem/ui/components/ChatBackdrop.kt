@@ -1,10 +1,8 @@
 package ai.antigem.ui.components
 
 import ai.antigem.AppViewMode
-import ai.antigem.theme.GlassStrength
 import ai.antigem.theme.LocalUiSurfaceConfig
 import ai.antigem.theme.ModernUi
-import ai.antigem.theme.adjustBlur
 import ai.antigem.theme.isAppInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +20,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
-import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.*
 
 /** The two floating navigation controls live above the pages. Share the
@@ -60,11 +57,11 @@ internal fun Modifier.navigationPillGlass(shape: CornerBasedShape, page: ChatBac
     val lens = remember(shape) {
         GlassShape(shape.topStart, shape.topEnd, shape.bottomEnd, shape.bottomStart, smoothing = 0f)
     }
-    return glassPanel(
+    return appGlassPanel(
         backdrop = page, shape = lens, style = GlassDefaults.style(isAppInDarkTheme()),
-        material = GlassTopAppBarDefaults.buttonMaterial().adjustBlur(),
+        material = GlassTopAppBarDefaults.buttonMaterial(),
         stroke = GlassTopAppBarDefaults.buttonStroke(),
-        shadow = GlassShadows.Regular, shading = false
+        shadow = GlassShadows.Regular
     )
 }
 
@@ -140,15 +137,3 @@ internal fun ChatWindow(
         }
     }
 }
-
-@Composable
-internal fun Modifier.livePanel(
-    page: ChatBackdrop,
-    shape: CornerBasedShape,
-    opacity: Float = 1f,
-    strength: ModernUi.Strength = ModernUi.strength,
-    popup: Boolean = false
-): Modifier = uiGlassPanel(page, shape, opacity, GlassStrength.entries[strength.ordinal], popup)
-
-internal fun GlassMaterial.adjustBlur(level: ModernUi.Strength = ModernUi.strength): GlassMaterial =
-    adjustBlur(GlassStrength.entries[level.ordinal])

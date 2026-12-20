@@ -2,6 +2,9 @@
 package ai.antigem.ui.settings.components
 
 import ai.antigem.i18n.L
+import ai.antigem.theme.GlassStrength
+import ai.antigem.theme.LocalUiSurfaceConfig
+import ai.antigem.theme.adjustBlur
 import ai.antigem.ui.components.*
 import ai.antigem.ui.settings.search.SettingsSearchNav
 import ai.antigem.ui.settings.search.LocalSettingsSearchNav
@@ -21,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
@@ -47,8 +51,10 @@ internal fun SettingsHeader(
     val closeLabel = L.settings.shell.close
     val titleFocus = LocalSettingsSearchNav.current?.titleFocus
     val focusableTitle = if (titleFocus == null) Modifier else Modifier.focusRequester(titleFocus).focusable()
-    val custom = page != null && live && ai.antigem.theme.ModernUi.strength != ai.antigem.theme.ModernUi.Strength.STANDARD
-    val bar: @Composable (top.yukonga.miuix.kmp.blur.Backdrop?) -> Unit = { backdrop ->
+    val config = LocalUiSurfaceConfig.current
+    val custom = page != null && live && (config.blurPercent != GlassStrength.STANDARD.percent || config.liquid != null)
+    val bar: @Composable (Backdrop?) -> Unit = { backdrop ->
+        val lens = backdrop.takeIf { custom }
         GlassTopAppBar(
             title = title,
             contentModifier = focusableTitle.semantics(mergeDescendants = true) {
@@ -59,14 +65,14 @@ internal fun SettingsHeader(
             scrollBehavior = behavior,
             isContentScrolled = scrolled,
             backdrop = backdrop,
-            material = GlassTopAppBarDefaults.buttonMaterial().adjustBlur(),
+            material = GlassTopAppBarDefaults.buttonMaterial().adjustBlur(config.blurPercent),
             progressiveBlur = live && !custom,
             titleBlurRadius = 0.dp,
             bandBrush = if (custom) androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Transparent) else remember(surface) { GlassTopAppBarDefaults.bandBrush(surface) },
             navigationIcon = {
                 val anchor = rememberChatAnchor()
                 var open by remember { mutableStateOf(false) }
-                HeaderAction(MiuixIcons.Symbol.ChevronBackward, L.common.back, live, back,
+                HeaderAction(MiuixIcons.Symbol.ChevronBackward, L.common.back, live, lens, back,
                     Modifier.chatAnchor(anchor, GlassTopAppBarDefaults.ButtonSize / 2)
                         .semantics { customActions = listOf(CustomAccessibilityAction(closeLabel) { close(); true }) }
                         .pointerInput(anchor) {
@@ -87,7 +93,7 @@ internal fun SettingsHeader(
                 }
             },
             actions = {
-                HeaderAction(MiuixIcons.Symbol.Search, L.settings.search.searchSettings, live, search,
+                HeaderAction(MiuixIcons.Symbol.Search, L.settings.search.searchSettings, live, lens, search,
                     Modifier.focusRequester(searchFocus).talkBackFocusMark(SettingsSearchNav.SEARCH_MARK))
             }
         )
@@ -100,6 +106,7 @@ private fun HeaderAction(
     symbol: VariableSymbol,
     label: String,
     live: Boolean,
+    lens: Backdrop?,
     click: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -107,7 +114,7 @@ private fun HeaderAction(
         Icon(rememberSymbolPainter(symbol), label, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurface)
     }
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        if (live) GlassIconButton(onClick = click, modifier = modifier, content = icon)
-        else ChatCircleButton(onClick = click, modifier = modifier, backdrop = null, content = icon)
+        if (live && lens == null) GlassIconButton(onClick = click, modifier = modifier, content = icon)
+        else ChatCircleButton(onClick = click, modifier = modifier, backdrop = lens, content = icon)
     }
 }

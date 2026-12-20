@@ -15,6 +15,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,19 +71,26 @@ internal fun SettingsForm(
 internal fun SettingsSlider(
     title: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int,
     format: (Float) -> String, onChange: (Float) -> Unit, onReset: (() -> Unit)? = null,
-    onFinished: (() -> Unit)? = null, typography: Boolean = false, adjustment: Float? = null
+    onFinished: (() -> Unit)? = null, typography: Boolean = false, adjustment: Float? = null,
+    numericButtons: Boolean = false
 ) {
     val c = MaterialTheme.colorScheme
     val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
     @Composable fun adjust(up: Boolean) {
-        val description = if (up) L.settings.alpha.larger else L.settings.alpha.smaller
+        val description = when {
+            numericButtons && up -> L.settings.alpha.increaseValue(title)
+            numericButtons -> L.settings.alpha.decreaseValue(title)
+            up -> L.settings.alpha.larger
+            else -> L.settings.alpha.smaller
+        }
         IconButton({
             val increment = adjustment ?: .01f
             onChange((value + if (up) increment else -increment).coerceIn(range))
             onFinished?.invoke()
         }, enabled = if (up) value < range.endInclusive else value > range.start,
             modifier = Modifier.semantics { contentDescription = description }) {
-            Text(L.settings.alpha.letter, Modifier.clearAndSetSemantics {}, fontSize = if (up) 23.sp else 13.sp)
+            if (numericButtons) Icon(if (up) Icons.Outlined.Add else Icons.Outlined.Remove, null)
+            else Text(L.settings.alpha.letter, Modifier.clearAndSetSemantics {}, fontSize = if (up) 23.sp else 13.sp)
         }
     }
     Column(Modifier.fillMaxWidth()) {

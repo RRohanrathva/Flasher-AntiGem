@@ -68,7 +68,7 @@ internal fun ChatPickerSheet(
         // Paint inside the moving sheet. Do not include its own controls in the scene.
         val scene = LocalChatScene.current
         val paint = if (scene != null && ModernUi.effectsAvailable(LocalView.current)) {
-            Modifier.livePanel(scene, RoundedCornerShape(0.dp)).background(AppColors.card.copy(alpha = .68f))
+            Modifier.uiGlassPanel(scene, RoundedCornerShape(0.dp)).background(AppColors.card.copy(alpha = .68f))
         } else Modifier
         CompositionLocalProvider(LocalChatPage provides null) {
             Column(Modifier.fillMaxWidth().then(paint), content = content)
@@ -88,7 +88,7 @@ internal fun Modifier.chatGlass(shape: Shape, kind: ChatSurface = ChatSurface.SE
     val ink = MaterialTheme.colorScheme.onSurface
     val page = LocalChatPage.current
     if (page != null && shape is CornerBasedShape && ModernUi.effectsAvailable(LocalView.current)) {
-        return livePanel(page, shape, opacity)
+        return uiGlassPanel(page, shape, opacity)
     }
     if (LocalChatOverlays.current != null || !ModernUi.effects || !ModernUi.effectsAvailable(LocalView.current)) {
         return clip(shape).background(base.copy(alpha = opacity)).border(1.dp, ink.copy(alpha = .13f), shape)

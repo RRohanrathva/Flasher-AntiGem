@@ -20,6 +20,7 @@
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
 | [8 · Settings redesign](08-settings.md) | 8.0–8.0A complete · 8.0B implemented · 8.1 home inspected · 8.2 implemented · 8.3 and 8.4 implemented · 8.5–8.11 source passes | 8.2–8.11 awaiting compilation and phone review. Partial 8.0B main-window coverage. N09 fix and wider 8.1 checks pending |
 | [8.alpha · One choice at a time](08-settings/alpha.md) | α1–α8 in source | Pending manual review, uncompiled |
+| [Liquid glass and preview](#2026-12-20--liquid-glass-and-preview) | Optional Android rendering and [percentage blur](#2026-12-20--percentage-blur) in source | Compilation and phone review pending |
 | [Teams and group chat](#2026-12-17--teams-and-group-chat) | Phases 2–5 applied to the hub, team tabs and group conversations | Pending compilation and phone review |
 | [Notes, Private Space, File Explorer and Browser](#2026-12-18--notes-private-space-file-explorer-and-browser) | Shared tool headers and surfaces implemented in source | Pending compilation and phone review |
 | [IDE Find in Files](#2026-12-20--ide-find-in-files) | Project search, replacement preview and anchored menus implemented in source | Pending compilation and phone review |
@@ -29,6 +30,24 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-20 · Percentage blur
+
+Android’s Glass & motion slider now adjusts blur from 0% to 160% in 1% steps. Existing Light, Standard and Strong preferences map to 45%, 100% and 160%. Reset works in both glass styles. Desktop keeps its preset menu and supplies the equivalent percentage to the shared renderer.
+
+Compared the separate header band and button backdrops in Mangi-11’s [Eta TopBarBackdrop.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/TopBarBackdrop.kt) (GPLv3). AntiGem scales the radius and avoids adding Miuix’s fixed underlay blur to the custom band. At 0% the header keeps its readable solid backing. Other panels retain glass color and any enabled refraction.
+
+Added source tests for saved values, limits and panel radii. Compilation, tests and phone review are pending. Check the preview while dragging, persistence after release, reset and header readability at 0%.
+
+### 2026-12-20 · Liquid glass and preview
+
+For [issue #394](https://github.com/antigem/antigem/issues/394), Android keeps the saved Glass effects choice and the three blur strengths. Liquid glass starts off, including after migration from the old LIQUID preference. Enabling it requires typing `iknowitmaycauselag` after a performance warning. Turning off either switch clears consent and retains the adjustment values.
+
+The shared renderer applies saturation, refraction and tint to existing sampled controls, menus, sheets, composer and navigation pills. Liquid uses 30% of the standard panel radius at each strength to retain detail at the rim. Progressive bands keep their existing blur. Miuix 0.9.5-rc06 disables shading inside GlassIconButton, so Liquid uses a shaded panel in the shared circle button. Ordinary Material controls and surfaces without a backdrop retain their existing treatment.
+
+Compared Mangi-11’s [Eta revision 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui) (GPLv3), particularly AgentAppShell.kt, GlassBackdrop.kt, TopBarBackdrop.kt, AgentChatBody.kt and AgentChatInputBar.kt. AntiGem retains its header controls, editor size and separate backdrop layers. The optical adjustments and paired sunset preview are local additions using [Miuix glass](https://compose-miuix-ui.github.io/miuix/guide/glass) and its material API (Apache 2.0). The preview draws its synthetic scene directly into the blur pass and keeps slider drafts local until release.
+
+Added source tests for defaults and optical units. Compilation, tests and device review remain pending. Check the first visible frame, rejection of incorrect confirmation text, toggling either switch, restart persistence, search redirects, text contrast and scrolling performance with both glass styles.
 
 ### 2026-12-20 · 8.6–8.7 follow-up · Installer scrolling and terminal drawer
 
