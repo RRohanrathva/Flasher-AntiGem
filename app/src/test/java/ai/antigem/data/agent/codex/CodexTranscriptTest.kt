@@ -6,6 +6,8 @@ import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -184,5 +186,73 @@ class CodexTranscriptTest {
         t.apply(first.str("method")!!, first["params"].obj()!!)
         assertFalse(t.isTurnActive)
         assertTrue(t.toChatMessages(tid, emptySet(), null).isEmpty())
+    }
+
+    @Test
+    fun replayAfterHistoryLoadLeavesTheCompletedAnswerIntact() {
+        val text = "Hello\n\n| Value |\n| --- |\n| 42 |"
+        val t = CodexTranscript("thread")
+        t.loadHistory(listOf(completedTurn(text)), active = false)
+
+        assertFalse(t.apply("turn/started", buildJsonObject {
+            put("turn", buildJsonObject { put("id", "turn"); put("status", "inProgress") })
+        }))
+        assertFalse(t.apply("item/started", buildJsonObject {
+            put("turnId", "turn")
+            put("item", answerItem(""))
+        }))
+        assertFalse(t.apply("item/agentMessage/delta", answerDelta(text)))
+        assertFalse(t.apply("item/completed", buildJsonObject {
+            put("turnId", "turn")
+            put("item", answerItem(text, itemId = "live-answer"))
+        }))
+        assertFalse(t.isTurnActive)
+        assertEquals(text, replies(t.toChatMessages("thread", emptySet(), null)).single().content)
+    }
+
+    @Test
+    fun completedItemIgnoresLateDeltasWhileTheNextItemStreams() {
+        val t = CodexTranscript("thread")
+        assertTrue(t.apply("item/agentMessage/delta", answerDelta("Hello\n")))
+        assertTrue(t.apply("item/agentMessage/delta", answerDelta("Hello\n")))
+        assertEquals("Hello\nHello", replies(t.toChatMessages("thread", emptySet(), null)).single().content)
+        t.apply("item/completed", buildJsonObject {
+            put("turnId", "turn")
+            put("item", answerItem("Hello\nHello"))
+        })
+
+        assertFalse(t.apply("item/agentMessage/delta", answerDelta("Hello\n")))
+        assertTrue(t.apply("item/agentMessage/delta", answerDelta("Next section", itemId = "next")))
+        assertTrue(t.isTurnActive)
+        assertEquals("Hello\nHello\n\nNext section", replies(t.toChatMessages("thread", emptySet(), null)).single().content)
+    }
+
+    @Test
+    fun completedHistoryDoesNotKeepAnOlderLiveCopyDuringANewerTurn() {
+        val t = CodexTranscript("thread")
+        t.apply("item/agentMessage/delta", answerDelta("Hello", itemId = "live-answer"))
+        val nextTurn = buildJsonObject { put("id", "next-turn"); put("status", "inProgress") }
+        t.mergeHistory(listOf(completedTurn("Hello"), nextTurn), active = true)
+
+        assertTrue(t.isTurnActive)
+        assertEquals("Hello", replies(t.toChatMessages("thread", emptySet(), null)).single().content)
+    }
+
+    private fun answerItem(text: String, itemId: String = "answer") = buildJsonObject {
+        put("id", itemId)
+        put("type", "agentMessage")
+        put("text", text)
+    }
+
+    private fun answerDelta(text: String, itemId: String = "answer") = buildJsonObject {
+        put("turnId", "turn")
+        put("itemId", itemId)
+        put("delta", text)
+    }
+
+    private fun completedTurn(text: String) = buildJsonObject {
+        put("id", "turn")
+        put("status", "completed")
+        put("items", JsonArray(listOf(answerItem(text))))
     }
 }

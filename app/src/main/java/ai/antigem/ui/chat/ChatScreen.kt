@@ -451,7 +451,7 @@ fun ChatScreen(
     val teamDm = handoff?.takeIf { it.owns(currentConv) }
     val messages by remember(screenFeedState) { derivedStateOf(referentialEqualityPolicy()) {
         val chat = currentConv
-        val rows = screenFeedState.value.messages.forConversation(chat?.id)
+        val rows = viewModel.messagesForChat(chat, screenFeedState.value.messages)
         val pending = handoff
         if (chat != null && pending != null && pending.owns(chat)) pending.display(chat.id, rows) else rows
     } }
@@ -971,6 +971,7 @@ fun ChatScreen(
             // The first send can keep the conversation ID. Any text already typed for the next turn stays in the box.
             val carry = if (chatChanged) {
                 (carryDraftToNewChat[0] && currentConv?.title == "New Chat") ||
+                    (isCodexChat && codexBackend.otherIdForDraft(conversationKey) == activeConversationKey) ||
                     (teamDm?.nativeId == conversationKey && teamDm.fromComposer && teamDm.originId == activeConversationKey)
             } else {
                 activeDraftKey == "new"
@@ -1173,11 +1174,13 @@ fun ChatScreen(
     val builtForThisChat = builtFeed?.takeIf { it.convKey == convKey && (it.messages.isNotEmpty() || messages.isEmpty()) }
     // no rows for this chat yet (it was just opened): when every message is parsed already (coming back to it) they
     // are built right here, so there is never a frame without them; otherwise the loading view shows until they come
-    val instantFeed = remember(feedInput, builtForThisChat == null) {
+    val firstCodexPrompt = isCodexChat && codexBackend.otherIdForDraft(convKey) != null &&
+        messages.singleOrNull()?.let { it.role == MessageRole.USER && it.id.startsWith("local_") } == true
+    val instantFeed = remember(feedInput, builtForThisChat == null, firstCodexPrompt) {
         // (only from this chat's own messages: right after a switch the list can still be the chat left, whose rows
         // would show for a moment under this chat's header)
         if (builtForThisChat == null && (messages.isEmpty() || messages.last().conversationId == convKey) &&
-            ChatFeedCache.allParsed(messages, rowTopId)) FeedSnapshot.build(feedInput) else null
+            (firstCodexPrompt || ChatFeedCache.allParsed(messages, rowTopId))) FeedSnapshot.build(feedInput) else null
     }
     // the rows this chat showed last: kept on screen while newer ones are built (the chat opened with its rows built here,
     // then its agent's messages came as new objects before the first rows built in the background: with nothing to show

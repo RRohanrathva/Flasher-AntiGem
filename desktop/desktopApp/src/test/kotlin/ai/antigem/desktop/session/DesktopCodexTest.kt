@@ -207,6 +207,7 @@ internal class DesktopCodexTest {
     @Test fun endToEndNewThreadStreamStopAndReopenWithoutDuplicates() = runBlocking {
         val profileId = ProfileId.new()
         val storedTurns = mutableListOf<JsonObject>()
+        val turnStarted = CompletableDeferred<Unit>()
         var capturedClientId = ""
         dispatcher.rpcHandler = { method, params, _ ->
             when (method) {
@@ -230,6 +231,7 @@ internal class DesktopCodexTest {
                             """{"id":"a1","type":"agentMessage","text":"Partial reply"}""" +
                             """]}"""
                     ).jsonObject
+                    turnStarted.complete(Unit)
                     MockResponse.Builder().body("""{"success":true,"result":{"turn":{"id":"turn-1"}}}""").build()
                 }
                 "turn/interrupt" -> {
@@ -275,7 +277,10 @@ internal class DesktopCodexTest {
                 codex.editDraft("Hello Codex")
                 codex.await { it.editor?.message?.text == "Hello Codex" }
                 codex.sendDraft()
-                codex.await { it.currentConversation?.id == "thread-1" }
+                val adopted = codex.await { it.currentConversation?.id == "thread-1" && it.messages.isNotEmpty() }
+                assertEquals("Hello Codex", adopted.messages.single().content)
+                assertEquals("thread-1", adopted.messages.single().conversationId)
+                withTimeout(5_000) { turnStarted.await() }
 
                 dispatcher.sendCodexLine("""{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"inProgress"}}}""")
                 dispatcher.sendCodexLine("""{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"u1","type":"userMessage","clientId":"$capturedClientId","content":[{"type":"text","text":"Hello Codex"}]}}}""")

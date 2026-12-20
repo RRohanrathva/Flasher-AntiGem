@@ -1355,13 +1355,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Antigravity's chat state (shared store); Claude Code keeps its own, see [messages]. */
     private val _messages = store.messages
     private val agentMessages = byAgent(_messages, claudeBackend.messages, openCodeBackend.messages, codexBackend.messages, localBackend.messages, dshBackend.messages)
+
+    internal fun messagesForChat(chat: Conversation?, messages: List<ChatMessage>): List<ChatMessage> {
+        val otherId = chat?.takeIf { it.agent == AgentKind.CODEX }?.let { codexBackend.otherIdForDraft(it.id) }
+        return messages.forConversation(chat?.id, otherId)
+    }
+
     /**
      * Messages of the chat on screen, from the agent that owns it; while the agent loads a chat opened before, its kept
      * newest part (see [ChatTails]).
      */
     val screenFeed: StateFlow<ScreenFeed> =
         combine(store.currentConversation, agentMessages, agentLoading, ChatTails.version) { conv, msgs, loading, _ ->
-            val out = ChatTails.pick(conv?.id, conv?.agent, msgs.forConversation(conv?.id), loading)
+            val out = ChatTails.pick(conv?.id, conv?.agent, messagesForChat(conv, msgs), loading)
             val shownLoading = loading || ChatTails.awaitingAgent(conv?.id)
             ScreenFeed(conv?.id, out, shownLoading)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, ScreenFeed(store.currentConversation.value?.id, agentMessages.value, agentLoading.value))

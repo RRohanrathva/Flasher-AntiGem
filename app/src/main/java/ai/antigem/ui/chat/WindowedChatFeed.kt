@@ -26,9 +26,12 @@ class ScreenFeed(val chatId: String?, messages: List<ChatMessage>, val loading: 
     fun loadingFor(selected: String?): Boolean = if (selected == chatId) loading else selected != null
 }
 
-/** Backends emit a single chat per list. Selection and the previous list can arrive a frame apart. */
-internal fun List<ChatMessage>.forConversation(id: String?): List<ChatMessage> =
-    if (isEmpty() || (first().conversationId == id && last().conversationId == id)) this else emptyList()
+/** Selection and the previous list can arrive a frame apart. A newly created thread can still carry its draft ID. */
+internal fun List<ChatMessage>.forConversation(id: String?, otherId: String? = null): List<ChatMessage> = when {
+    isEmpty() || (first().conversationId == id && last().conversationId == id) -> this
+    id != null && otherId != null && all { it.conversationId == otherId } -> map { it.copy(conversationId = id) }
+    else -> emptyList()
+}
 
 @Immutable
 interface FeedRow {

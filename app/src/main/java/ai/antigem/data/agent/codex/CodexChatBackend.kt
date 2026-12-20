@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -356,7 +357,21 @@ class CodexChatBackend(
      * The chat the screen asked for last, set at once on the caller's thread. The worker catches up later: a slower load
      * of a chat opened before must not show its result (or end the loading state) for the chat opened after it.
      */
-    @Volatile private var wantedId: String? = null
+    private val wantedChat = MutableStateFlow<String?>(null)
+    private var wantedId: String?
+        get() = wantedChat.value
+        set(value) { wantedChat.value = value }
+    @Volatile private var adoptedDraft: Pair<String, String>? = null
+
+    /** The two IDs of the same chat during its first send. */
+    internal fun otherIdForDraft(chatId: String): String? {
+        val (draftId, threadId) = adoptedDraft ?: return null
+        return when (chatId) {
+            draftId -> threadId
+            threadId -> draftId
+            else -> null
+        }
+    }
     /** Threads that exist in Codex (a new chat exists only in the app until its first message). */
     private val created = HashSet<String>()
     private val running = HashSet<String>()
@@ -865,6 +880,7 @@ class CodexChatBackend(
             ?: _availableModels.value.firstOrNull { it.isDefault }?.id ?: _selectedModelId.value
         _effort.value = customDefaultEffort(_selectedModelId.value) ?: prefs.effort.value
         syncEfforts()
+        wantedId = id
         // The worker resets the transcript later. Never publish the new id with the old messages.
         _messages.value = emptyList()
         store.currentConversation.value = draft ?: Conversation(
@@ -872,7 +888,6 @@ class CodexChatBackend(
             workspaceUri = defaultWorkspaceUri(), agent = AgentKind.CODEX
         )
         _planMode.value = false
-        wantedId = id
         _conversationError.value = null
         _isLoadingConversation.value = false
         _isStreaming.value = false
@@ -882,6 +897,7 @@ class CodexChatBackend(
         _queuedMessages.value = emptyList()
         _notice.value = null
         backendScope.launch(worker) {
+            if (!isSelected(id)) return@launch
             switchTo(id)
             emitNow()
         }
@@ -891,17 +907,17 @@ class CodexChatBackend(
     fun setWorkspaceOfNewChat(path: String) {
         val conv = store.currentConversation.value ?: return
         if (conv.agent != AgentKind.CODEX || conv.id in createdSnapshot() || path.isBlank()) return
-        store.currentConversation.value = conv.copy(workspaceUri = if (path.startsWith("file://")) path else "file://$path")
+        updateSelectedChat(conv.id) { it.copy(workspaceUri = if (path.startsWith("file://")) path else "file://$path") }
     }
 
     override fun selectConversation(id: String) {
         controlsOverridden = false
         val conv = _conversations.value.find { it.id == id }
             ?: Conversation(id = id, title = L.agent.codexChatBackend.codexChat, sessionId = id, agent = AgentKind.CODEX)
+        wantedId = id
         store.currentConversation.value = conv
         if (conv.modelId.isNotBlank()) { _selectedModelId.value = conv.modelId; syncEfforts() }
         _planMode.value = false
-        wantedId = id
         // opened again: its newest turns only, as on a first open
         bytesWanted.remove(id)
         bytesLoaded.remove(id)
@@ -1082,7 +1098,7 @@ class CodexChatBackend(
             first.take(40) + if (first.length > 40) "..." else ""
         } else conv.title
         val updated = conv.copy(title = title, updatedAt = System.currentTimeMillis(), modelId = _selectedModelId.value)
-        store.currentConversation.value = updated
+        updateSelectedChat(conv.id) { it.copy(title = updated.title, updatedAt = updated.updatedAt, modelId = updated.modelId) }
         _conversationError.value = null
         val clientId = delivery?.message?.id?.let { "agm_$it" } ?: ("agm_" + UUID.randomUUID())
         _isStreaming.value = true
@@ -1261,10 +1277,12 @@ class CodexChatBackend(
             attachedId = threadId
             transcript.threadId = threadId
         }
-        if (wantedId == tempId) wantedId = threadId
-        val cur = store.currentConversation.value
-        if (cur?.id == tempId) store.currentConversation.value = cur.copy(id = threadId, sessionId = threadId)
-        localConversations[threadId] = (local ?: cur ?: Conversation(id = threadId, agent = AgentKind.CODEX)).copy(id = threadId, sessionId = threadId)
+        if (wantedChat.compareAndSet(tempId, threadId)) {
+            adoptedDraft = tempId to threadId
+            updateSelectedChat(tempId) { it.copy(id = threadId, sessionId = threadId) }
+            emitNow()
+        }
+        localConversations[threadId] = (local ?: Conversation(id = threadId, agent = AgentKind.CODEX)).copy(id = threadId, sessionId = threadId)
         host.onThreadAdopted(tempId, threadId, isProviderMove = false)
         publishConversations()
     }
@@ -1277,14 +1295,14 @@ class CodexChatBackend(
             attachedId = newId
             transcript.threadId = newId
         }
-        if (wantedId == oldId) wantedId = newId
+        val selected = wantedChat.compareAndSet(oldId, newId)
         shadows.remove(oldId)?.let { shadows[newId] = it }
         if (sentTo.remove(oldId)) sentTo.add(newId)
         if (running.remove(oldId)) running.add(newId)
         if (olderNotLoaded.remove(oldId)) olderNotLoaded.add(newId)
         val cur = store.currentConversation.value
         val conv = cur?.takeIf { it.id == oldId } ?: _conversations.value.find { it.id == oldId }
-        if (cur?.id == oldId) store.currentConversation.value = cur.copy(id = newId, sessionId = newId)
+        if (selected) updateSelectedChat(oldId) { it.copy(id = newId, sessionId = newId) }
         localConversations.remove(oldId)
         conv?.let { localConversations[newId] = it.copy(id = newId, sessionId = newId, archived = false) }
         lastServerList = lastServerList.filter { it.id != oldId }
@@ -1457,7 +1475,7 @@ class CodexChatBackend(
                     localConversations[id]?.let { localConversations[id] = it.copy(title = title) }
                     publishConversations()
                 }
-                store.currentConversation.value?.takeIf { it.id == id }?.let { store.currentConversation.value = it.copy(title = title) }
+                updateSelectedChat(id) { it.copy(title = title) }
                 return@launch
             }
             client.rpc("thread/name/set", buildJsonObject { put("threadId", id); put("name", title) })
@@ -1549,7 +1567,7 @@ class CodexChatBackend(
         }
         syncEfforts()
         val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.CODEX } ?: return
-        store.currentConversation.value = conv.copy(modelId = modelId)
+        updateSelectedChat(conv.id) { it.copy(modelId = modelId) }
     }
 
     /** The user agreed to move this chat to the pending model's provider (it happens with the next message). */
@@ -2058,8 +2076,10 @@ class CodexChatBackend(
                 when (f.str("event")) {
                     "attached" -> {
                         val since = lastSeq + 1
-                        val missed = lastSeq >= 0 && (bufStart > since || next < since)
-                        lastSeq = next - 1
+                        val numberingReset = next < since
+                        val missed = lastSeq >= 0 && (bufStart > since || numberingReset)
+                        // A reconnect replays from since. Advance only as those events arrive.
+                        if (lastSeq < 0 || numberingReset) lastSeq = next - 1
                         if (missed) resync()
                         if (_state.value != CodexState.READY) backendScope.launch { refreshStatus() }
                     }
@@ -2074,7 +2094,10 @@ class CodexChatBackend(
                 emitNow()
             }
             "bridge_line" -> {
-                f.long("seq")?.let { if (it > lastSeq) lastSeq = it }
+                f.long("seq")?.let { seq ->
+                    if (seq <= lastSeq) return
+                    lastSeq = seq
+                }
                 val d = f.o("data") ?: return
                 val method = d.str("method") ?: return
                 val params = d.o("params") ?: JsonObject(emptyMap())
@@ -2273,8 +2296,17 @@ class CodexChatBackend(
         lastServerList = lastServerList.map { if (it.id == id) it.copy(title = title) else it }
         localConversations[id]?.let { localConversations[id] = it.copy(title = title) }
         publishConversations()
-        store.currentConversation.value?.takeIf { it.id == id }?.let { store.currentConversation.value = it.copy(title = title) }
+        updateSelectedChat(id) { it.copy(title = title) }
     }
+
+    private fun updateSelectedChat(id: String, update: (Conversation) -> Conversation) {
+        store.currentConversation.update { chat ->
+            if (chat?.id == id && chat.agent == kind) update(chat) else chat
+        }
+    }
+
+    private fun isSelected(id: String): Boolean = wantedId == id &&
+        store.currentConversation.value?.let { it.id == id && it.agent == kind } == true
 
     /** Everything that may have been missed while the event stream was down (on [worker]). */
     private suspend fun resync() {
@@ -2302,18 +2334,20 @@ class CodexChatBackend(
     private fun emitNow() {
         val id = attachedId ?: return
         // a chat opened before the one now wanted: nothing of it goes on screen
-        if (wantedId != null && wantedId != id) return
+        if (!isSelected(id)) return
         if (loadingHistory) return
         val mine = pendingAll.values.filter { it.threadId == id }
         val awaiting = mine.filter { !it.isQuestion }.mapNotNull { it.itemId }.toSet()
         val question = mine.firstOrNull { it.isQuestion }?.let { q ->
             CodexTranscript.Question(q.key, q.turnId, q.params.a("questions").orEmpty().mapNotNull { it.obj() })
         }
-        _messages.value = if (!host.perfEnabled) transcript.toChatMessages(id, awaiting, question)
+        val messages = if (!host.perfEnabled) transcript.toChatMessages(id, awaiting, question)
         else {
             val t = System.nanoTime()
             transcript.toChatMessages(id, awaiting, question).also { host.perfEmitted(System.nanoTime() - t, it.size) }
         }
+        if (!isSelected(id)) return
+        _messages.value = messages
         if (host.durableComposer) {
             pendingQuestion.value = mine.firstOrNull { it.isQuestion }
             activeTurn.value = transcript.activeTurnId?.let { QueueTurn(id, it) }

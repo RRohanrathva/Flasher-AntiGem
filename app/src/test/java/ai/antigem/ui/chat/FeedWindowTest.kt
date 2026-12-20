@@ -22,6 +22,14 @@ class FeedWindowTest {
         assertFalse(ScreenFeed("B", emptyList(), false).loadingFor("B"))
     }
 
+    @Test fun firstPromptFollowsItsDraftAcrossThreadCreation() {
+        val draft = listOf(ChatMessage("local_prompt", "draft", MessageRole.USER, "First prompt"))
+        val real = draft.forConversation("thread", otherId = "draft")
+        assertEquals(draft.single().copy(conversationId = "thread"), real.single())
+        assertEquals(draft, real.forConversation("draft", otherId = "thread"))
+        assertTrue(history(2).forConversation("thread", otherId = "draft").isEmpty())
+    }
+
     @Test fun coldWindowAndPrependStartAtPromptsThenShrinkOnlyAfterThreeWindows() {
         val history = history(202)
         val list = LazyListState()

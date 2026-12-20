@@ -55,6 +55,8 @@ class CodexTranscript(
         /** command output while it runs. */
         val output = StringBuilder()
         var streaming = false
+        /** The item has a final snapshot. Replayed deltas must leave it intact. */
+        var completed = false
         var startedAt: Long? = null
         var completedAt: Long? = null
         /** Its big outputs came cut (a history page's preview): opening its card reads it whole ([applyFullItem]). */
@@ -68,6 +70,8 @@ class CodexTranscript(
         /** The model that ran this turn (live: the chat's model when it started; history: Codex's record). */
         var model: String? = null
         var status = "inProgress"
+        /** The item list came from history after the turn ended. */
+        var hasCompleteHistory = false
         var error: JsonObject? = null
         var startedAt: Long? = null
         var completedAt: Long? = null
@@ -164,17 +168,19 @@ class CodexTranscript(
                     turns[id] = p
                     continue
                 }
+                if (turn.hasCompleteHistory) continue
                 for ((itemId, live) in p.items) {
                     val stored = turn.items[itemId]
                     if (stored == null) {
                         turn.items[itemId] = live
                     } else {
+                        stored.completed = stored.completed || live.completed
                         if (stored.text.isEmpty() && live.text.isNotEmpty()) stored.text.append(live.text)
                         if (stored.summary.all { it.isEmpty() } && live.summary.any { it.isNotEmpty() }) {
                             stored.summary.clear(); stored.summary.addAll(live.summary)
                         }
                         if (stored.output.isEmpty() && live.output.isNotEmpty()) stored.output.append(live.output)
-                        if (stored.completedAt == null) stored.streaming = live.streaming
+                        if (!stored.completed) stored.streaming = live.streaming
                     }
                 }
                 if (turn.plan == null) turn.plan = p.plan
@@ -193,9 +199,11 @@ class CodexTranscript(
     private fun turnOf(t: JsonObject): Turn {
         val turn = Turn(t.str("id").orEmpty())
         applyTurnFields(turn, t)
+        turn.hasCompleteHistory = turn.status != "inProgress"
         for (it in t.a("items").orEmpty()) {
             val o = it.obj() ?: continue
             val item = itemOf(o)
+            item.completed = turn.hasCompleteHistory || item.completedAt != null
             turn.items[item.id] = item
         }
         return turn
@@ -313,6 +321,7 @@ class CodexTranscript(
             "turn/started" -> {
                 val t = p.o("turn") ?: return false
                 val turn = turn(t.str("id")) ?: return false
+                if (turn.hasCompleteHistory) return false
                 applyTurnFields(turn, t)
                 turn.status = "inProgress"
                 // the chat's model right now runs this turn (a model switch comes as thread/settings/updated first)
@@ -346,15 +355,21 @@ class CodexTranscript(
                 val t = turn(turnId) ?: return false
                 val id = o.str("id") ?: return false
                 val existing = t.items[id]
+                val completed = method == "item/completed"
+                if (t.hasCompleteHistory && existing == null) return false
+                if (!completed && existing?.completed == true) return false
                 if (existing == null) t.items[id] = itemOf(o) else fillFromJson(existing, o)
                 val it = t.items[id]!!
-                it.streaming = method == "item/started"
+                it.completed = completed
+                it.streaming = !completed
                 if (it.type == "userMessage") {
                     it.json.str("clientId")?.let { cid -> localPrompts.remove(cid) }
                 }
             }
             "item/agentMessage/delta", "item/plan/delta" -> {
+                if (turnId != null && turns[turnId]?.hasCompleteHistory == true) return false
                 val it = item(turnId, p.str("itemId"), if (method == "item/plan/delta") "plan" else "agentMessage") ?: return false
+                if (it.completed) return false
                 it.text.append(p.str("delta").orEmpty())
                 it.streaming = true
             }
