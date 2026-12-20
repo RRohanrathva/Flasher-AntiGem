@@ -26,8 +26,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,9 +153,11 @@ class OpenCodeChatBackend(
     private val _pendingPermissions = MutableStateFlow<List<OpenCodeTranscript.Permission>>(emptyList())
     val pendingPermissions: StateFlow<List<OpenCodeTranscript.Permission>> = _pendingPermissions.asStateFlow()
 
-    private val _notice = MutableStateFlow<String?>(null)
-    /** Retry / compaction notice of the chat on screen. */
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<Pair<String, String>?>(null)
+    /** Retry / compaction notice of the chat on screen, scoped to its session id so it never leaks across chats. */
+    val notice: StateFlow<String?> = combine(_notice, store.currentConversation) { n, conv ->
+        if (n != null && conv != null && conv.agent == AgentKind.OPENCODE && conv.id == n.first) n.second else null
+    }.stateIn(backendScope, SharingStarted.Eagerly, null)
 
     private val _cliJob = MutableStateFlow<OpenCodeCliJob?>(null)
     /** The last install / update of OpenCode started from the app. */
@@ -406,10 +411,15 @@ class OpenCodeChatBackend(
         backendScope.launch(worker) {
             attachTranscript(null)
             _messages.value = emptyList()
+            _isStreaming.value = false
+            _pendingPermissions.value = emptyList()
+            _notice.value = null
         }
     }
 
     private fun attachTranscript(id: String?) {
+        emitJob?.cancel()
+        emitJob = null
         _queueTurn.value = null
         watchdogJob?.cancel()
         watchdogJob = null
@@ -686,6 +696,7 @@ class OpenCodeChatBackend(
         val res = client.get("/session?limit=200&parentID=null").getOrElse { return }
         // sub-agent sessions (made by the task tool) have a parentID: the sidebar nests them under their chat
         val all = client.get("/session?limit=300").getOrNull()
+        val pollStartedAt = System.nanoTime()
         val active = client.get("/session/active").getOrNull().obj().o("data")
         val roots = res.obj().a("data").orEmpty().mapNotNull { it.obj() }
         val children = all.obj().a("data").orEmpty().mapNotNull { it.obj() }.filter { !it.str("parentID").isNullOrBlank() }
@@ -697,6 +708,14 @@ class OpenCodeChatBackend(
             val serverIds = list.map { it.id }.toSet()
             localConversations.keys.removeAll(serverIds)
             publishConversations(list)
+            // Self-heal if a compaction or turn end event was missed while the SSE stream stayed open.
+            val currentId = attachedId
+            if (active != null && currentId != null && currentId in serverIds && currentId !in running &&
+                (transcript.isTurnActive || transcript.compacting)
+            ) {
+                val turn = activeTurns[currentId]
+                if (turn == null || turn.startedAt < pollStartedAt) reload(currentId, latestOnly = true)
+            }
         }
     }
 
@@ -813,6 +832,7 @@ class OpenCodeChatBackend(
         val attachment = attachmentVersion
         val reloadStartedAt = System.nanoTime()
         val modelSeqAtStart = synchronized(modelSyncLock) { modelChangeSeq }
+        val compactionSeqAtStart = transcript.compactionEventSeq
         // what the messages don't depend on is asked at the same time as them, not one call after another (a chat that
         // is left meanwhile just drops the answers)
         val sessionInfoQ = backendScope.async(worker) { client.get("/session/$id").getOrNull().obj().o("data") }
@@ -890,8 +910,9 @@ class OpenCodeChatBackend(
         // a turn started while this was loading (a message sent right after the last reply): the snapshot is older than
         // what is on screen, and the turn's end loads it again
         if (!active && currentTurn != null && currentTurn.startedAt > reloadStartedAt) return
-        if (merge) transcript.mergeHistory(items, active) else {
-            transcript.loadHistory(items, active)
+        val preserveLiveCompacting = transcript.compactionEventSeq != compactionSeqAtStart
+        if (merge) transcript.mergeHistory(items, active, preserveLiveCompacting) else {
+            transcript.loadHistory(items, active, preserveLiveCompacting)
             if (olderLeft) olderNotLoaded.add(id) else olderNotLoaded.remove(id)
         }
         ai.antigem.ui.chat.ChatPerf.mark("history applied", "items=${items.size} pages=$pages merge=$merge", id)
@@ -1668,6 +1689,10 @@ class OpenCodeChatBackend(
                 OpenCodeTranscript.modelRef(d.o("model"))?.let { model -> turn.stepModelId = model }
                 if (running.add(it)) publishConversations()
             }
+            "session.compaction.started" -> sid?.let {
+                if (it !in activeTurns) activeTurns[it] = ActiveTurn(System.nanoTime(), selectedModelOf(it))
+                if (running.add(it)) publishConversations()
+            }
             "session.retry.scheduled" -> if (sid != null && sid != attachedId) {
                 val n = d.long("attempt")?.let { (it - 1).toInt() } ?: ((retriesBySession[sid] ?: 0) + 1)
                 retriesBySession[sid] = n
@@ -1697,6 +1722,7 @@ class OpenCodeChatBackend(
                 "The provider kept failing" + (if (why.isNotBlank()) ": $why" else ".") + " Try again later or pick another model."
             )
             transcript.setNotice(null)
+            transcript.clearCompacting()
             emitNow()
             backendScope.launch { interrupt(sid) }
             return
@@ -1765,10 +1791,13 @@ class OpenCodeChatBackend(
             transcript.isTurnActive && !transcript.compacting && transcript.pendingForms.isEmpty() &&
                 synchronized(created) { id in created }
         }?.let { QueueTurn(id, it.startedAt.toString()) }
-        _notice.value = when {
+        val noticeText = when {
+            transcript.compacting && !transcript.retryNotice.isNullOrBlank() ->
+                "${L.agent.openCodeChatBackend.compactingTheConversation} · ${transcript.retryNotice}"
             transcript.compacting -> L.agent.openCodeChatBackend.compactingTheConversation
             else -> transcript.retryNotice
         }
+        _notice.value = noticeText?.let { id to it }
     }
 
     // ------------------------------------------------------------------ helpers

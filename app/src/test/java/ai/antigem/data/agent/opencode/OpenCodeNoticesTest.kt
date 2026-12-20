@@ -54,4 +54,53 @@ class OpenCodeNoticesTest {
         assertEquals("FAILED", calls.single { it.output.contains("failed") }.status)
         assertTrue(calls.any { it.command.contains("p/a → p/b") })
     }
+
+    @Test
+    fun compactionStatesAndReloadSync() {
+        val t = OpenCodeTranscript("ses_test")
+        val user = Json.parseToJsonElement("""{"id":"msg_u1","type":"user","time":{"created":1000},"text":"hi"}""").jsonObject
+        val running = Json.parseToJsonElement("""{"id":"msg_c1","type":"compaction","status":"running","reason":"auto","summary":"","time":{"created":2000}}""").jsonObject
+        val failed = Json.parseToJsonElement("""{"id":"msg_c2","type":"compaction","status":"failed","reason":"auto","error":{"type":"compaction.failed","message":"Provider timed out"},"time":{"created":3000}}""").jsonObject
+        val cancelled = Json.parseToJsonElement("""{"id":"msg_c3","type":"compaction","status":"failed","reason":"manual","error":{"type":"aborted","message":"Compaction cancelled"},"time":{"created":4000}}""").jsonObject
+        val completed = Json.parseToJsonElement("""{"id":"msg_c4","type":"compaction","status":"completed","reason":"manual","summary":"## Objective\nDone","time":{"created":5000}}""").jsonObject
+        val nativeCompleted = Json.parseToJsonElement("""{"id":"msg_c5","type":"compaction","status":"completed","reason":"auto","summary":"","time":{"created":6000}}""").jsonObject
+
+        // Running compaction sets `compacting` only while active and never emits a fake summary card.
+        t.loadHistory(listOf(user, running), active = true)
+        assertTrue(t.compacting)
+        assertTrue(t.toChatMessages("ses_test").none { it.role == MessageRole.SUMMARY })
+
+        // Reloading an idle session clears stale `compacting` even if a running item remained.
+        t.loadHistory(listOf(user, running), active = false)
+        assertFalse(t.compacting)
+        assertTrue(t.toChatMessages("ses_test").none { it.role == MessageRole.SUMMARY })
+
+        // Failed and cancelled compactions become FAILED / TERMINATED notices, never SUMMARY cards.
+        t.loadHistory(listOf(user, failed, cancelled), active = false)
+        val failedMsgs = t.toChatMessages("ses_test")
+        assertTrue(failedMsgs.none { it.role == MessageRole.SUMMARY })
+        val notices = failedMsgs.flatMap { it.toolCalls }.filter { it.toolType == ToolType.SYSTEM_NOTIFICATION }
+        assertEquals("FAILED", notices.single { it.output.contains("Provider timed out") }.status)
+        assertEquals("TERMINATED", notices.single { it.output.contains("Compaction cancelled") }.status)
+
+        // Completed compactions (including native ones with empty summary) become SUMMARY cards.
+        t.loadHistory(listOf(user, completed, nativeCompleted), active = false)
+        val summaries = t.toChatMessages("ses_test").filter { it.role == MessageRole.SUMMARY }
+        assertEquals(2, summaries.size)
+        assertEquals("## Objective\nDone", summaries[0].contextSummary)
+        assertTrue(summaries[1].contextSummary!!.isNotBlank())
+
+        // Live compaction is cleared on step.started, on idle reload, and on compaction.failed (which adds a notice).
+        t.apply("session.compaction.started", Json.parseToJsonElement("""{"sessionID":"ses_test","reason":"auto"}""").jsonObject)
+        assertTrue(t.compacting)
+        t.apply("session.step.started", Json.parseToJsonElement("""{"sessionID":"ses_test","assistantMessageID":"msg_a1"}""").jsonObject)
+        assertFalse(t.compacting)
+
+        t.apply("session.compaction.started", Json.parseToJsonElement("""{"sessionID":"ses_test","reason":"manual","inputID":"msg_c6"}""").jsonObject)
+        assertTrue(t.compacting)
+        t.apply("session.compaction.failed", Json.parseToJsonElement("""{"sessionID":"ses_test","reason":"manual","inputID":"msg_c6","error":{"type":"compaction.unavailable","message":"Nothing to compact yet"}}""").jsonObject)
+        assertFalse(t.compacting)
+        val liveFail = t.toChatMessages("ses_test").flatMap { it.toolCalls }.single { it.output.contains("Nothing to compact yet") }
+        assertEquals("FAILED", liveFail.status)
+    }
 }
