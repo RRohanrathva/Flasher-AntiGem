@@ -27,9 +27,9 @@ data class ProjectItem(
 )
 
 fun mergeProjects(
-    conversations: List<ai.antigem.domain.model.Conversation> = emptyList(),
-    daemonProjects: List<ProjectItem> = emptyList(),
-    activeProject: ProjectItem? = null
+    chatWorkspaceUris: List<String>,
+    daemonProjects: List<ProjectItem>,
+    activeProject: ProjectItem?
 ): List<ProjectItem> {
     val list = mutableListOf<ProjectItem>()
     // one entry per folder however it is spelled (`file:///c:/My%20App` from a chat, `c:\My App` from the bridge)
@@ -37,18 +37,16 @@ fun mergeProjects(
     val bridgePaths = daemonProjects.filter { it.path.isNotBlank() }
         .associate { ai.antigem.data.remote.HostFileUri.folderKey(it.path) to it.path }
 
-    // 1. Add conversations workspace paths (from AGY)
-    conversations.forEach { conv ->
-        if (conv.workspaceUri.isNotBlank()) {
-            val chatPath = ai.antigem.data.remote.HostFileUri.toPath(conv.workspaceUri).trimEnd('/')
-            val key = ai.antigem.data.remote.HostFileUri.folderKey(chatPath)
-            if (chatPath.isNotBlank() && seenPaths.add(key)) {
-                // the bridge's own spelling when it lists the folder too: that is what it gets sent back
-                val path = bridgePaths[key] ?: chatPath
-                val name = ai.antigem.data.remote.HostFileUri.name(path).ifBlank { L.daemon.ideApiClient.workspace }
-                list.add(ProjectItem(name = name, path = path, isCustom = false))
-            }
-        }
+    // 1. Add local workspace paths from chat history
+    for (uri in chatWorkspaceUris) {
+        val chatPath = ai.antigem.data.remote.HostFileUri.toPath(uri).trimEnd('/')
+        if (chatPath.isBlank()) continue
+        val key = ai.antigem.data.remote.HostFileUri.folderKey(chatPath)
+        if (!seenPaths.add(key)) continue
+        // the bridge's own spelling when it lists the folder too: that is what it gets sent back
+        val path = bridgePaths[key] ?: chatPath
+        val name = ai.antigem.data.remote.HostFileUri.name(path).ifBlank { L.daemon.ideApiClient.workspace }
+        list.add(ProjectItem(name = name, path = path, isCustom = false))
     }
 
     // 2. Add daemon & saved projects
@@ -193,47 +191,35 @@ object IdeApiClient {
         }
     }
 
-    suspend fun getProjects(): List<ProjectItem> = withContext(Dispatchers.IO) {
+    /** A null result means the bridge did not return a usable listing. */
+    suspend fun getProjects(bridgeUrl: String): List<ProjectItem>? = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
-                .url("$baseUrl/api/projects")
+                .url("$bridgeUrl/api/projects")
                 .get()
                 .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val bodyStr = response.body?.string() ?: return@withContext emptyList()
-                val list = mutableListOf<ProjectItem>()
-                if (bodyStr.trim().startsWith("[")) {
-                    val jsonArr = JSONArray(bodyStr)
-                    for (i in 0 until jsonArr.length()) {
-                        val obj = jsonArr.getJSONObject(i)
-                        list.add(
-                            ProjectItem(
-                                name = obj.getString("name"),
-                                path = obj.getString("path"),
-                                isCustom = obj.optBoolean("isCustom", false)
-                            )
-                        )
-                    }
-                } else {
-                    val jsonObj = JSONObject(bodyStr)
-                    val jsonArr = jsonObj.optJSONArray("projects") ?: JSONArray()
-                    for (i in 0 until jsonArr.length()) {
-                        val obj = jsonArr.getJSONObject(i)
-                        list.add(
-                            ProjectItem(
-                                name = obj.getString("name"),
-                                path = obj.getString("path"),
-                                isCustom = obj.optBoolean("isCustom", false)
-                            )
-                        )
+            client.newCall(request).executeCancellable { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val body = response.body?.string()?.trim() ?: return@executeCancellable null
+                val rows = when {
+                    body == "null" -> JSONArray() // The Go bridge encodes a nil list as JSON null.
+                    body.startsWith("[") -> JSONArray(body)
+                    else -> {
+                        val payload = JSONObject(body)
+                        if (payload.opt("projects") === JSONObject.NULL) JSONArray()
+                        else payload.getJSONArray("projects")
                     }
                 }
-                list
+                List(rows.length()) { index ->
+                    val row = rows.getJSONObject(index)
+                    ProjectItem(row.getString("name"), row.getString("path"), row.optBoolean("isCustom", false))
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching projects", e)
-            emptyList()
+            null
         }
     }
 

@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import ai.antigem.data.agent.queue.*
 import ai.antigem.data.context.GlobalContext
 import ai.antigem.data.context.PromptVariables
+import ai.antigem.data.daemon.IdeDaemonManager
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyHubClient
 import ai.antigem.data.remote.PromptExpansion
@@ -1416,6 +1417,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (AgentKind.DSH in enabled) add(dsh)
         })
     }.stateIn(historyScope, SharingStarted.Eagerly, emptyList())
+
+    init {
+        // The project chooser follows all enabled agents. Cloud workspaces belong to the cloud section.
+        historyScope.launch {
+            allConversations.map { chats ->
+                chats.asSequence().filterNot { it.isCloud }.map { it.workspaceUri }
+                    .filter { it.isNotBlank() }.distinct().toList()
+            }.distinctUntilChanged().collect { IdeDaemonManager.updateChatProjects(it) }
+        }
+    }
 
     /**
      * Sidebar list: every agent's conversations together, newest first. Jarvis' chats are listed under Jarvis; they also

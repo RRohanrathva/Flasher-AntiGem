@@ -1748,7 +1748,7 @@ object JarvisMcp {
             val p = ProjectItem(name, path)
             IdeDaemonManager.setActiveProject(p)
             vm.onProjectChanged(path)
-            runCatching { IdeDaemonManager.loadProjects(vm.allConversations.value) }
+            runCatching { IdeDaemonManager.loadProjects() }
             if (args.optBoolean("show_ide", false)) vm.requestViewMode("IDE")
         }
         return text("Cloned ${repo?.fullName ?: url} into $path" + (if (args.optBoolean("open", true)) " and made it the active project." else "."))
@@ -1783,7 +1783,7 @@ object JarvisMcp {
     private suspend fun projects(): List<ProjectItem> {
         val cached = IdeDaemonManager.projects.value
         if (cached.isNotEmpty()) return cached
-        return runCatching { IdeDaemonManager.loadProjects(vm.allConversations.value) }.getOrDefault(emptyList())
+        return runCatching { IdeDaemonManager.loadProjects() }.getOrDefault(emptyList())
     }
 
     private suspend fun findProject(text: String): ProjectItem? {

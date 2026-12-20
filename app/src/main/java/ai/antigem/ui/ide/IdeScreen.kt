@@ -76,7 +76,6 @@ import ai.antigem.ui.chat.ChatViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 import android.widget.Toast
@@ -120,7 +119,6 @@ fun IdeScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val conversations by (viewModel?.conversations ?: MutableStateFlow(emptyList())).collectAsState()
     val allProjects by IdeDaemonManager.projects.collectAsState()
     val activeProject by IdeDaemonManager.activeProject.collectAsState()
     val openTabs by IdeDaemonManager.openTabs.collectAsState()
@@ -268,7 +266,7 @@ fun IdeScreen(
         // the path bar's "~": read once per bridge, again when it reconnects
         coroutineScope.launch { BridgeHome.load(force) }
         coroutineScope.launch {
-            val projs = IdeDaemonManager.loadProjects(conversations)
+            val projs = IdeDaemonManager.loadProjects()
             val current = IdeDaemonManager.activeProject.value
             if (current != null) {
                 fileTree.refreshVisible(force)

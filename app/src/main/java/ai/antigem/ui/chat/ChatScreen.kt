@@ -1517,13 +1517,7 @@ fun ChatScreen(
     var showProjectDropdown by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        IdeDaemonManager.loadProjects(conversations)
-    }
-
-    LaunchedEffect(Unit) {
-        IdeDaemonManager.serverReconnectedEvent.collect {
-            IdeDaemonManager.loadProjects(conversations)
-        }
+        IdeDaemonManager.loadProjects()
     }
 
     var activeMarkdownDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -4098,7 +4092,7 @@ fun ChatScreen(
             },
             onRefresh = {
                 scope.launch {
-                    IdeDaemonManager.loadProjects(conversations)
+                    IdeDaemonManager.loadProjects()
                 }
             },
             onDismiss = { showProjectPickerDialog = false }

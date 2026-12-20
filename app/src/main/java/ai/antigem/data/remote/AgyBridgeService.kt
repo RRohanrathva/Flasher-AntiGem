@@ -42,11 +42,6 @@ data class AgyConversationSummary(
     val lastActivity: String? = null
 )
 
-data class AgyProjectSummary(
-    val name: String,
-    val path: String
-)
-
 data class AgyActiveInstance(
     val conversationId: String,
     val model: String,
@@ -873,33 +868,6 @@ class AgyBridgeService(
             Result.failure(e)
         }
     }
-
-    suspend fun fetchProjects(httpBaseUrl: String = AuthPreferences.currentBridgeHttpUrl): Result<List<AgyProjectSummary>> =
-        withContext(Dispatchers.IO) {
-            try {
-                if (!awaitBridgeReady()) {
-                    return@withContext Result.failure(Exception("IDE Bridge is offline"))
-                }
-                val request = Request.Builder()
-                    .url("$httpBaseUrl/api/projects")
-                    .get()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        return@withContext Result.failure(Exception("HTTP ${response.code}"))
-                    }
-                    val body = response.body?.string() ?: "{}"
-                    val json = JSONObject(body)
-                    val arr = json.optJSONArray("projects") ?: JSONArray()
-                    val list = BridgeProtocol.projects(arr, ::AgyProjectSummary)
-                    Result.success(list)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "fetchProjects failed: ${e.message}")
-                Result.failure(e)
-            }
-        }
 
     suspend fun prewarm(
         conversationId: String?,

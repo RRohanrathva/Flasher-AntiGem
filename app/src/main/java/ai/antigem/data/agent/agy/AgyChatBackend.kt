@@ -1161,7 +1161,7 @@ class AgyChatBackend(
                     agyHubClient.subscribeToSummaries(hubUrl).collect { update ->
                         val activeId = _currentConversation.value?.id
                         // the cloud chats' list (syncCloudConversations) writes the same list: one at a time
-                        val (currentMap, sortedConvs) = synchronized(summariesLock) {
+                        val currentMap = synchronized(summariesLock) {
                             val currentMap = _conversations.value.associateBy { it.id }.toMutableMap()
 
                             // Remove empty, deleted, or abandoned sessions
@@ -1182,12 +1182,9 @@ class AgyChatBackend(
                                 knownDaemonCascadeIds.add(conv.id)
                             }
 
-                            val sortedConvs = currentMap.values.sortedByDescending { it.updatedAt }
-                            _conversations.value = sortedConvs
-                            currentMap to sortedConvs
+                            _conversations.value = currentMap.values.sortedByDescending { it.updatedAt }
+                            currentMap
                         }
-                        // cloud chats run in Google's VM: their folders are not projects on this machine
-                        ai.antigem.data.daemon.IdeDaemonManager.loadProjects(sortedConvs.filterNot { it.isCloud })
 
                         // Automatically synchronize active conversation title and metadata from daemon
                         if (activeId != null) {
