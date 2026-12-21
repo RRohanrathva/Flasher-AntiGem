@@ -36,6 +36,14 @@
 
 ## Phase log
 
+### 2026-12-21 · Phase 5 · AntiGem guide in chat
+
+The Android slash picker now offers `/antigem` at the start of a message. It uses the existing skill row and leaves the composer open for a question. This extends AntiGem's command list around the composer from [Mangi-11’s Eta AgentChatInputBar.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatInputBar.kt) (GPLv3). The layout and motion are unchanged.
+
+`generateSettingsIndex` packages the guide, reference paths, tagged rows and common workflows. On send, the app copies public documentation through the active IDE bridge and includes a hidden path in the prompt. Cloud and On-device use excerpts. A pre-existing custom command named `antigem` retains priority.
+
+Added unit and packaged asset test cases. No builds or tests run. Phone review pending for a new draft, a queued question, cancellation with attachments, follow-ups, remote paths, cloud and offline answers.
+
 ### 2026-12-21 · Phase 5 · Model dropdown size and alignment
 
 Compared the popup and searchable sheet in the local checkout of [Mangi-11’s Eta AgentModelPicker.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/AgentModelPicker.kt#L345-L358) (GPLv3). AntiGem keeps a single searchable dropdown. `ChatMenuHost.kt` centers it between the safe left and right edges while keeping the animation anchored to the model label. The dropdown uses at most half the app window height. Short lists, the keyboard and available space can reduce it further. Prompts retains its previous sizing and alignment.

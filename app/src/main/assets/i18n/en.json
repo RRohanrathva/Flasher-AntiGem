@@ -6,6 +6,9 @@
   "native_name": "English",
   "rtl": false,
   "strings": {
+    "chat.appGuide.description": "Ask about AntiGem features, settings and shortcuts",
+    "chat.appGuide.question": "question",
+    "chat.appGuide.reserved": "/antigem is reserved for the app guide.",
     "agyProvider.title": "Custom provider",
     "agyProvider.hint": "Use a Google AI Studio key or your Antigravity subscription",
     "agyProvider.account": "Google account (subscription or free plan)",
