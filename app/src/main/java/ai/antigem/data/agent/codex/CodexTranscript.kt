@@ -1,6 +1,9 @@
 package ai.antigem.data.agent.codex
 
 import ai.antigem.data.agent.AttachedFileBlocks
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.RunningCommandKillScope
+import ai.antigem.domain.model.AgentKind
 import ai.antigem.data.agent.opencode.a
 import ai.antigem.data.agent.opencode.long
 import ai.antigem.data.agent.opencode.o
@@ -135,6 +138,39 @@ class CodexTranscript(
     }
 
     private val turns = LinkedHashMap<String, Turn>()
+    private val activeCommands = mutableMapOf<Pair<String, String>, RunningCommand>()
+
+    /** No output deltas, previews or completed turns enter the active set. */
+    private fun updateCommand(turn: Turn, item: Item) {
+        if (item.type != "commandExecution" || item.id.isBlank()) return
+        val key = turn.id to item.id
+        val json = item.json
+        if (turn.status != "inProgress" || item.completed || json.str("status") != "inProgress") {
+            activeCommands.remove(key)
+            return
+        }
+        val start = item.startedAt?.takeIf { it > 0 }
+        val label = json.a("commandActions").orEmpty().mapNotNull { it.obj().str("command") }
+            .joinToString(" && ").ifBlank { unwrapShell(json.str("command").orEmpty()) }
+        activeCommands[key] = RunningCommand(
+            AgentKind.CODEX, threadId, item.id, label,
+            start ?: activeCommands[key]?.startedAtMs ?: System.currentTimeMillis(), false,
+            RunningCommandKillScope.TURN, turnId = turn.id, toolCallId = item.id, startTimeEstimated = start == null
+        )
+    }
+
+    internal fun runningCommands(awaiting: Set<String>): List<RunningCommand> =
+        activeCommands.values.filter { it.id !in awaiting && turns[it.turnId.orEmpty()]?.status == "inProgress" }
+
+    private fun reconcileCommands() {
+        activeCommands.keys.removeAll { (turn, item) ->
+            turns[turn]?.let { it.status == "inProgress" && item in it.items } != true
+        }
+        for (turn in turns.values) if (turn.status == "inProgress") {
+            for (item in turn.items.values) updateCommand(turn, item)
+        }
+    }
+
     private val localPrompts = LinkedHashMap<String, LocalPrompt>()
     private val errorCards = mutableListOf<Pair<Long, Pair<String, String>>>()
     /** A prompt was sent and its turn has not started yet. */
@@ -152,6 +188,7 @@ class CodexTranscript(
 
     fun reset(id: String) {
         threadId = id
+        activeCommands.clear()
         turns.clear()
         made = HashMap()
         localPrompts.clear()
@@ -234,6 +271,7 @@ class CodexTranscript(
         val seen = turns.values.flatMap { t -> t.items.values.mapNotNull { it.json.str("clientId") } }.toSet()
         localPrompts.keys.removeAll(seen)
         for (t in turns.values) finishStreaming(t, t.status == "inProgress")
+        reconcileCommands()
     }
 
     private fun turnOf(t: JsonObject): Turn {
@@ -389,6 +427,7 @@ class CodexTranscript(
                         finishStreaming(other, false)
                     }
                 }
+                activeCommands.keys.removeAll { (id, _) -> turns[id]?.status != "inProgress" }
             }
             "item/started", "item/completed" -> {
                 val o = p.o("item") ?: return false
@@ -402,6 +441,7 @@ class CodexTranscript(
                 val it = t.items[id]!!
                 it.completed = completed
                 it.streaming = !completed
+                updateCommand(t, it)
                 if (it.type == "userMessage") {
                     it.json.str("clientId")?.let { cid -> localPrompts.remove(cid) }
                 }
@@ -496,6 +536,7 @@ class CodexTranscript(
 
     /** Codex says the thread is idle: nothing can still be running (a lost turn/completed would otherwise spin forever). */
     fun settleAll() {
+        activeCommands.clear()
         awaitingStart = false
         for (t in turns.values) if (t.status == "inProgress") {
             t.status = "completed"

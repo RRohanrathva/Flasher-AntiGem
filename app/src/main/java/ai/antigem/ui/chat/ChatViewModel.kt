@@ -9,6 +9,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.antigem.data.agent.queue.*
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.afterCommandDelay
 import ai.antigem.data.context.GlobalContext
 import ai.antigem.data.context.PromptVariables
 import ai.antigem.data.daemon.IdeDaemonManager
@@ -1468,6 +1470,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentConversation = store.currentConversation
     val currentConversation: StateFlow<Conversation?> = _currentConversation.asStateFlow()
     val newChatDraftId = store.newChatDraftId.asStateFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val runningCommands: StateFlow<List<RunningCommand>> = currentConversation
+        .map { it?.let { chat -> chat.agent to chat.id } }.distinctUntilChanged()
+        .flatMapLatest { owner ->
+            if (owner == null) flowOf(emptyList<RunningCommand>())
+            else backendOf(owner.first).runningCommands.map { commands ->
+                commands.filter { it.agent == owner.first && it.conversationId == owner.second }
+            }
+        }.afterCommandDelay().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptyList())
+
+    suspend fun killRunningCommand(command: RunningCommand): Boolean =
+        backendOf(command.agent).killRunningCommand(command)
 
     private val _sharedConversationPreview = MutableStateFlow<ai.antigem.ui.components.SharedConversationData?>(null)
     val sharedConversationPreview: StateFlow<ai.antigem.ui.components.SharedConversationData?> = _sharedConversationPreview.asStateFlow()

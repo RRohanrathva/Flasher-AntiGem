@@ -37,6 +37,12 @@
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
+### 2026-12-21 · Running process count
+
+Android chat shares the floating jump row with a static process count. Adapted the 40 dp control and footer clearance from [Mangi-11/Eta, AgentChatBody.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L911-L960) (GPL-3.0). AntiGem uses a 48 dp touch target, a contrasting count over the theme success color, and an anchored process list without motion. The existing jump button keeps its configured position and behavior. The count disappears when no confirmed jobs remain visible. The list leaves the feed, project controls and taller editor in place.
+
+The backend regression tests preceded this UI change. UI compilation and phone review are pending. Check chat switching, right-aligned jump controls, TalkBack, Stop scope, and the last command finishing while the list is open.
+
 ### 2026-12-21 · Chat questions
 
 Compared Mangi-11’s pinned Eta [AgentWorkProcess.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentWorkProcess.kt#L498-L545), [AgentChatQueueStrip.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatQueueStrip.kt#L80-L180), AgentChatBody.kt and AgentChatInputBar.kt (GPLv3). AntiGem reuses its work chevron and transitions in the docked question header. The entire heading toggles the body. Close remains a separate action. The page, selections and typed answers stay in memory while collapsed. The editor and agent controls stay in place.

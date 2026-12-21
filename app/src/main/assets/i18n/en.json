@@ -1878,6 +1878,17 @@
     "chat.screen.askAQuestionBrainstormIdeasOr": "Ask a question, brainstorm ideas, or start coding",
     "chat.screen.jumpToTop": "Jump to Top",
     "chat.screen.jumpToBottom": "Jump to Bottom",
+    "chat.commands.running": {
+      "one": "{count} running process",
+      "other": "{count} running processes"
+    },
+    "chat.commands.foreground": "Foreground",
+    "chat.commands.background": "Background",
+    "chat.commands.stopping": "Stopping…",
+    "chat.commands.stopTurn": "Stop turn",
+    "chat.commands.confirmTurn": "This stops the agent’s entire reply, including other foreground work.",
+    "chat.commands.confirmCommand": "Stop this command?",
+    "chat.commands.failed": "Couldn’t stop this process. Check whether it’s still running.",
     "chat.promptNav.yourPrompts": "Your prompts",
     "chat.promptNav.prompts": "Prompts",
     "chat.promptNav.showArrows": "Show previous / next prompt arrows",

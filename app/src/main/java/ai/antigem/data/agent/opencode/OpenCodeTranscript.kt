@@ -723,6 +723,16 @@ class OpenCodeTranscript(var sessionId: String = "") {
 
     private fun lastAssistant(): Msg? = messages.values.lastOrNull { it.role == "assistant" }
 
+    internal fun isLiveShell(call: String?): Boolean {
+        if (!isTurnActive || call == null) return false
+        for (msg in messages.values.reversed()) {
+            if (msg.role == "user") break
+            val p = msg.parts.find { it.key == "tool:$call" } ?: continue
+            return p.toolStatus == "RUNNING" && !p.awaitingPermission && p.toolMeta?.backgroundShell == null
+        }
+        return false
+    }
+
     private fun findTool(toolId: String?): Part? {
         if (toolId == null) return null
         val key = "tool:$toolId"

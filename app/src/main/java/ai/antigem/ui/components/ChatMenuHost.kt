@@ -163,8 +163,8 @@ internal fun Modifier.chatAnchorValue(anchor: ChatAnchor): Modifier =
     onGloballyPositioned { anchor.value = if (it.isAttached) it.boundsInWindow() else Rect.Zero }
         .chatAnchorContent(anchor)
 
-internal enum class ChatMenuKind(val fixedViewport: Boolean = false) {
-    Actions, History, Context, Models(true), Prompts(true)
+internal enum class ChatMenuKind(val fixedViewport: Boolean = false, val besideAnchor: Boolean = false) {
+    Actions, History(besideAnchor = true), Commands(besideAnchor = true), Context, Models(true), Prompts(true)
 }
 
 internal class ChatMenuEntry(
@@ -305,7 +305,7 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
                     val density = LocalDensity.current
                     val origin = if (entry.valueRow && !anchor.value.isEmpty) anchor.value else rect
                     val space = with(density) {
-                        val room = if (entry.kind == ChatMenuKind.History)
+                        val room = if (entry.kind.besideAnchor)
                             maxOf(bounds.bottom - origin.bottom, origin.top - bounds.top)
                         else maxOf(bounds.bottom - origin.top, origin.bottom - bounds.top)
                         room.coerceIn(0f, bounds.height).toDp()
@@ -316,7 +316,7 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
                     val width = viewport?.width ?: with(density) { (bounds.width.toDp() - 16.dp).coerceIn(0.dp, entry.maxWidth) }
                     val height = when {
                         viewport != null -> viewport.height.coerceAtMost(entry.maxHeight)
-                        entry.kind == ChatMenuKind.History -> {
+                        entry.kind.besideAnchor -> {
                             // Leave the entire pressed row visible unless neither side can fit one action.
                             val room = if (space >= 76.dp) space else with(density) { bounds.height.toDp() }
                             (room - 16.dp).coerceIn(0.dp, entry.maxHeight)
@@ -381,12 +381,12 @@ private fun BoxScope.AnchoredMenu(
     UiBackHandler(entry.shown, entry.dismiss)
     val direction = LocalLayoutDirection.current
     val shape = RoundedCornerShape(24.dp)
-    val limit = if (compact && entry.kind != ChatMenuKind.History) with(LocalDensity.current) {
+    val limit = if (compact && !entry.kind.besideAnchor) with(LocalDensity.current) {
         (bounds.height.toDp() - 16.dp).coerceIn(0.dp, entry.maxHeight)
     } else height
     val surfaceConfig = LocalUiSurfaceConfig.current
     val reducedMotion = LocalReducedMotion.current
-    val motion = surfaceConfig.menuMotion && surfaceConfig.motionSupported && !reducedMotion &&
+    val motion = entry.kind != ChatMenuKind.Commands && surfaceConfig.menuMotion && surfaceConfig.motionSupported && !reducedMotion &&
         (rememberCoroutineScope().coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor ?: 1f) > 0f
     val paint = if (scene == null) Modifier.shadow(8.dp, shape).clip(shape).background(AppColors.card.copy(alpha = 1f))
         else Modifier.uiGlassPanel(scene, shape, popup = true).clip(shape)
@@ -401,10 +401,10 @@ private fun BoxScope.AnchoredMenu(
             label = "Menu expansion"
         ) { if (it == EnterExitState.Visible) 1f else 0f }
         DisposableEffect(entry, progress) {
-            if (entry.kind != ChatMenuKind.History) entry.anchor.expansion = progress
+            if (!entry.kind.besideAnchor) entry.anchor.expansion = progress
             onDispose { if (entry.anchor.expansion === progress) entry.anchor.expansion = null }
         }
-        if (motion && !entry.valueRow && entry.kind != ChatMenuKind.History) {
+        if (motion && !entry.valueRow && !entry.kind.besideAnchor) {
             // The source glyph stays sharp during the handoff. Its duplicate has no actions or semantics.
             val density = LocalDensity.current
             Box(Modifier.offset {
@@ -419,7 +419,7 @@ private fun BoxScope.AnchoredMenu(
             Modifier.layout { measurable, constraints ->
                 val child = measurable.measure(constraints)
                 val panel = chatMenuPanel(origin, bounds, IntSize(child.width, child.height),
-                    8.dp.toPx(), entry.horizontalAlignment, direction, besideRow = entry.kind == ChatMenuKind.History)
+                    8.dp.toPx(), entry.horizontalAlignment, direction, besideRow = entry.kind.besideAnchor)
                 // The visible button can be well inside a clamped panel, especially
                 // beside a landscape cutout. Scale from its actual position.
                 val pivot = TransformOrigin(

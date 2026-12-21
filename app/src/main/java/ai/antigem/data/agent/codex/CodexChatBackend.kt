@@ -5,6 +5,10 @@ import ai.antigem.data.agent.queue.QueueDeliveryResult
 import ai.antigem.data.agent.queue.PendingMessage
 import ai.antigem.data.agent.queue.QueueTurn
 import ai.antigem.data.agent.AgentChatBackend
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.CommandState
+import ai.antigem.data.agent.RunningCommandKillScope
+import ai.antigem.data.agent.canStop
 import ai.antigem.data.agent.AttachedFileBlocks
 import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.data.agent.PromptText
@@ -151,6 +155,21 @@ class CodexChatBackend(
 ) : AgentChatBackend {
 
     override val kind = AgentKind.CODEX
+    private val commands = MutableStateFlow<List<RunningCommand>>(emptyList())
+    override val runningCommands = commands.asStateFlow()
+    private var commandsConnected = false
+
+    override suspend fun killRunningCommand(command: RunningCommand): Boolean = withContext(worker) {
+        val id = command.conversationId
+        val turn = command.turnId ?: return@withContext false
+        if (!commandsConnected || !isSelected(id) || attachedId != id || transcript.activeTurnId != turn ||
+            !canStop(command, RunningCommandKillScope.TURN) || pendingAll.values.any { it.threadId == id } ||
+            command !in transcript.runningCommands(emptySet())) return@withContext false
+        client.rpc("turn/interrupt", buildJsonObject {
+            put("threadId", id)
+            put("turnId", turn)
+        }).isSuccess
+    }
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -427,6 +446,8 @@ class CodexChatBackend(
                         is CodexSocketEvent.Opened -> backoff = 1_000L
                         is CodexSocketEvent.Frame -> handleFrame(ev.frame)
                         is CodexSocketEvent.Closed -> {
+                            commandsConnected = false
+                            commands.value = commands.value.map { it.copy(state = CommandState.UNCONFIRMED) }
                             if (ev.disabled) { _state.value = CodexState.DISABLED; off = true }
                             if (ev.outdated) { _state.value = CodexState.OUTDATED; off = true }
                             if (!off && _state.value == CodexState.READY) {
@@ -1299,6 +1320,7 @@ class CodexChatBackend(
         _queueTurn.value = null
         loadingHistorySeq = 0L
         val left = attachedId
+        if (left != id) commands.value = emptyList()
         if (left != null && left != id && transcript.isTurnActive && !left.startsWith("codex-new-")) shadows[left] = transcript
         transcript = id?.let { shadows.remove(it) } ?: CodexTranscript(id.orEmpty(), host)
         transcript.threadId = id.orEmpty()
@@ -2196,6 +2218,7 @@ class CodexChatBackend(
         when (f.str("type")) {
             "bridge_state" -> {
                 val st = f.o("state")
+                commandsConnected = st.bool("running") != false && f.str("event") != "exited"
                 pendingAll.clear()
                 st.a("pending").orEmpty().mapNotNull { it.obj() }.forEach { r ->
                     val key = r.str("key") ?: return@forEach
@@ -2210,6 +2233,9 @@ class CodexChatBackend(
                         if (_state.value != CodexState.READY) backendScope.launch { refreshStatus() }
                     }
                     "exited" -> {
+                        commands.value = emptyList()
+                        shadows.clear()
+                        transcript.settleAll()
                         // every running turn ended with the process
                         running.clear()
                         publishConversations()
@@ -2465,6 +2491,9 @@ class CodexChatBackend(
         if (loadingHistory) return
         val mine = pendingAll.values.filter { it.threadId == id }
         val awaiting = mine.filter { !it.isQuestion }.mapNotNull { it.itemId }.toSet()
+        commands.value = transcript.runningCommands(awaiting).map {
+            if (commandsConnected) it else it.copy(state = CommandState.UNCONFIRMED)
+        }
         val question = mine.firstOrNull { it.isQuestion }?.let { q ->
             CodexTranscript.Question(q.key, q.turnId, q.params.a("questions").orEmpty().mapNotNull { it.obj() })
         }

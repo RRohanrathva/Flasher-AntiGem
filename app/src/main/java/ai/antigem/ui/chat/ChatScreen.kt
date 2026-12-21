@@ -3448,6 +3448,11 @@ fun ChatScreen(
             ChatJumpButton(listState, inputExpanded, onBottomAreaTopChanged,
                 promptNavigation = { placement ->
                     PromptNavigator(listState, feedItems, arrowsModifier = placement)
+                },
+                commands = { config ->
+                    if (windowVisible && !isReadOnlyChat && !drawerState.revealed) {
+                        RunningCommandButton(viewModel, convKey, config)
+                    }
                 }
             ) {
                 PromptJumpHold.release(listState)

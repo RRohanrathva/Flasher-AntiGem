@@ -39,6 +39,10 @@ class ClaudeBridgeClient(
 ) {
     private val jsonType = "application/json".toMediaType()
 
+    internal fun commands(chat: String) = ai.antigem.data.agent.watchBridgeCommands(
+        slowClient, url("/commands"), ai.antigem.domain.model.AgentKind.CLAUDE, chat
+    )
+
     private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/claude" + path
 
     private suspend inline fun <reified T> get(path: String): Result<T> = call(Request.Builder().url(url(path)).get().build())

@@ -611,6 +611,11 @@ class DshBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.in
         checked(execute(post("/cancel", buildJsonObject { put("session_id", sessionId) })), L.agent.dshBridgeClient.couldNotStop)["result"] ?: JsonNull
     }
 
+    internal suspend fun listJobs(sessionId: String): Result<List<JsonObject>> = runCatching {
+        val reply = checked(execute(get("/jobs?session_id=${enc(sessionId)}")), "Could not read jobs")
+        (reply["jobs"] as? JsonArray ?: error("Missing jobs")).mapNotNull { it.obj() }
+    }
+
     suspend fun killJob(sessionId: String, jobId: String): Result<Unit> = runCatching {
         checked(execute(post("/kill-job", buildJsonObject { put("session_id", sessionId); put("job_id", jobId) })), L.agent.dshBridgeClient.couldNotStopTheCommand)
     }

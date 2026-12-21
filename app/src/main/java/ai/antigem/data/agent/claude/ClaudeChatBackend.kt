@@ -6,6 +6,10 @@ import ai.antigem.data.agent.queue.QueueDelivery
 import ai.antigem.data.agent.queue.PendingMessage
 import ai.antigem.data.agent.queue.QueueTurn
 import ai.antigem.data.agent.AgentChatBackend
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.RunningCommandKillScope
+import ai.antigem.data.agent.bridgeCommands
+import ai.antigem.data.agent.canStop
 import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.data.remote.SlashCommandItem
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
@@ -81,6 +85,7 @@ class ClaudeChatBackend(
     override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
     private val _queueTurn = MutableStateFlow<QueueTurn?>(null)
     override val queueTurn: StateFlow<QueueTurn?> = _queueTurn.asStateFlow()
+    override val runningCommands = bridgeCommands(backendScope, client::commands)
 
     /** Set by Teams for a member's chat (before its first message): persona, the member's MCP server, tool limits. */
     @Volatile
@@ -457,6 +462,18 @@ class ClaudeChatBackend(
 
     /** "Send now": interrupts the current reply; the CLI then runs the queued messages. */
     fun sendQueuedNow(@Suppress("UNUSED_PARAMETER") id: String) = stopStreaming()
+
+    override suspend fun killRunningCommand(command: RunningCommand): Boolean = withContext(worker) {
+        val id = command.conversationId
+        val turn = command.turnId ?: return@withContext false
+        if (!canStop(command, RunningCommandKillScope.TURN) || command.isBackground || attachedId != id ||
+            queueTurn.value != QueueTurn(id, turn) || !transcript.isLiveShell(command.toolCallId)) return@withContext false
+        if (!processLive || transcript.activeTurnId != turn || transcript.hasPending() ||
+            _isCompacting.value || queuedMessages.value.isNotEmpty()) return@withContext false
+        socket?.send(ClaudeJson.encodeToString(ClaudeControlRequest(
+            request_id = "app_${UUID.randomUUID()}", request = ClaudeControlRequestBody(subtype = "interrupt")
+        ))) == true
+    }
 
     override suspend fun interruptForQueue(turn: QueueTurn, message: PendingMessage): Boolean = withContext(worker) {
         if (attachedId != turn.chat || store.currentConversation.value?.id != turn.chat ||

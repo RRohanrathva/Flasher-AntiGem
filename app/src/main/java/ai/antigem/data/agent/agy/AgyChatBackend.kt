@@ -41,6 +41,9 @@ import ai.antigem.data.agent.queue.QueueDelivery
 import ai.antigem.data.agent.queue.PendingMessage
 import ai.antigem.data.agent.queue.QueueTurn
 import ai.antigem.data.agent.AgentChatBackend
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.RunningCommandKillScope
+import ai.antigem.data.agent.canStop
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.ui.chat.PendingToolApproval
@@ -63,6 +66,15 @@ class AgyChatBackend(
 ) : AgentChatBackend {
 
     override val kind = AgentKind.AGY
+    private val liveCommands = AgyCommands()
+    override val runningCommands = liveCommands.commands
+
+    override suspend fun killRunningCommand(command: RunningCommand): Boolean {
+        val index = command.stepIndex ?: return false
+        if (!canStop(command, RunningCommandKillScope.COMMAND) || command.isBackground ||
+            activeStreamConversationId != command.conversationId) return false
+        return agyHubClient.cancelCascadeSteps(command.conversationId, listOf(index)).isSuccess
+    }
 
     private val _conversations = store.conversations
     override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -1454,6 +1466,7 @@ class AgyChatBackend(
         persistentStreamJob?.cancel()
         persistentStreamJob = null
         activeStreamConversationId = null
+        liveCommands.select(null)
         _isReconnecting.value = false
         _readFailed.value = false
         _streamRun.value = null
@@ -1640,6 +1653,7 @@ class AgyChatBackend(
         if (readFailed.value && _messages.value.isNotEmpty()) _isReconnecting.value = true
         _readFailed.value = false
         activeStreamConversationId = conversationId
+        liveCommands.select(conversationId)
         currentTurnStartStep = 0
         totalStepsCount = 0
 
@@ -1773,6 +1787,7 @@ class AgyChatBackend(
                 currentCoroutineContext().ensureActive()
                 if (activeStreamConversationId != conversationId || !isSelectedChat(conversationId)) break
                 if (retryPage) continue
+                liveCommands.disconnected(conversationId)
                 val error = failure
                 val received = lastFrame.get() > 0L
                 // Compatibility for older hubs. A transport outage must not disable metadata paging.
@@ -1857,6 +1872,13 @@ class AgyChatBackend(
             // the chat may have been left while this frame waited: not this engine's any more
             if (activeStreamConversationId != conversationId) return@withLock null
             currentCoroutineContext().ensureActive()
+            liveCommands.accept(conversationId, update, historyChunk)?.let { token ->
+                backendScope.launch(Dispatchers.IO) {
+                    agyHubClient.listBackgroundTasks(conversationId).onSuccess { tasks ->
+                        liveCommands.snapshot(conversationId, token, tasks)
+                    }
+                }
+            }
             trajectoryEngine.ingestAgentStateUpdate(update, initialPage = historyChunk)
             if (historyChunk) ai.antigem.ui.chat.ChatPerf.mark("history applied", "", conversationId)
             ai.antigem.ui.chat.ChatPerf.emit { trajectoryEngine.toChatMessages(conversationId) } to messagesVersion.incrementAndGet()
@@ -2623,6 +2645,7 @@ class AgyChatBackend(
             _conversations.value = _conversations.value.filter { it.id != conv.id }
             knownDaemonCascadeIds.remove(conv.id)
             activeStreamConversationId = null
+            liveCommands.select(null)
             val modelToUse = if (_selectedModelId.value.isNotBlank()) {
                 ai.antigem.data.remote.AgyHubClient.resolveModelEnum(_selectedModelId.value)
             } else {

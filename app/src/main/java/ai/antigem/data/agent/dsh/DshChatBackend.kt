@@ -6,6 +6,9 @@ import ai.antigem.data.agent.queue.QueueDelivery
 import ai.antigem.data.agent.queue.PendingMessage
 import ai.antigem.data.agent.queue.QueueTurn
 import ai.antigem.data.agent.AgentChatBackend
+import ai.antigem.data.agent.RunningCommand
+import ai.antigem.data.agent.RunningCommandKillScope
+import ai.antigem.data.agent.canStop
 import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.data.agent.claude.isBridgeUnreachable
 import ai.antigem.data.agent.opencode.a
@@ -100,6 +103,26 @@ class DshChatBackend(
 ) : AgentChatBackend {
 
     override val kind = AgentKind.DSH
+    private val jobs = DshCommands()
+    override val runningCommands = jobs.commands
+
+    private var jobLookup: Job? = null
+
+    private fun refreshJobs(coalesce: Boolean = false) {
+        jobLookup?.cancel()
+        val id = attachedId ?: return
+        jobLookup = backendScope.launch(worker) {
+            // A burst of job events needs just one live snapshot, even for parallel commands.
+            if (coalesce) delay(250)
+            jobs.refresh(id, { id in running || transcript.isTurnActive }) { client.listJobs(id).getOrNull() }
+        }
+    }
+
+    override suspend fun killRunningCommand(command: RunningCommand): Boolean = withContext(worker) {
+        val id = command.conversationId
+        if (attachedId != id || wantedId != id || !canStop(command, RunningCommandKillScope.COMMAND)) return@withContext false
+        client.killJob(id, command.id).isSuccess.also { if (attachedId == id) refreshJobs() }
+    }
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -290,6 +313,8 @@ class DshChatBackend(
                         is DshSocketEvent.Opened -> backoff = 1_000L
                         is DshSocketEvent.Frame -> handleFrame(ev.frame)
                         is DshSocketEvent.Closed -> {
+                            jobLookup?.cancel()
+                            jobs.disconnected()
                             if (ev.disabled) { _state.value = DshState.DISABLED; off = true }
                             if (ev.outdated) { _state.value = DshState.OUTDATED; off = true }
                             if (!off && _state.value == DshState.READY) backendScope.launch { refreshStatus() }
@@ -340,7 +365,10 @@ class DshChatBackend(
         backendScope.launch {
             if (_state.value != DshState.READY) refreshStatus()
             refreshSessions()
-            backendScope.launch(worker) { attachedId?.takeIf { synchronized(known) { it in known } }?.let { catchUp(it) } }
+            backendScope.launch(worker) {
+                refreshJobs()
+                attachedId?.takeIf { synchronized(known) { it in known } }?.let { catchUp(it) }
+            }
         }
     }
 
@@ -907,6 +935,8 @@ class DshChatBackend(
         transcript = DshTranscript(id.orEmpty())
         _queueTurn.value = null
         attachedId = id
+        jobs.select(id)
+        refreshJobs()
         loadingHistory = false
         _olderPage.value = OlderPage(id)
     }
@@ -1527,17 +1557,21 @@ class DshChatBackend(
                 when (f.str("event")) {
                     "attached" -> {
                         val missed = eventsCursor.attached(bufStart, next)
+                        if (!missed) refreshJobs()
                         if (missed) resync() else attachedId?.takeIf { it in knownSnapshot() && next > 0 }?.let { catchUp(it) }
                         if (_state.value != DshState.READY) backendScope.launch { refreshStatus() }
                     }
                     "exited" -> {
+                        jobLookup?.cancel()
+                        jobs.select(attachedId)
                         // every running turn ended with the process
                         running.clear()
                         transcript.settleAll()
                         f.str("error")?.takeIf { it.isNotBlank() }?.let { _toasts.tryEmit(L.agent.dshChatBackend.stoppedError(it.take(160))) }
                         backendScope.launch { refreshStatus() }
                     }
-                    "spawned" -> backendScope.launch {
+                    "spawned" -> backendScope.launch(worker) {
+                        refreshJobs()
                         refreshStatus()
                         refreshModelsNow(start = false)
                     }
@@ -1605,6 +1639,7 @@ class DshChatBackend(
                 val changed = if (busy) running.add(sid) else running.remove(sid)
                 if (changed) publishConversations()
                 if (sid == attachedId) {
+                    if (!busy) jobs.event(sid, "turn/end", null, null)
                     transcript.running = busy
                     emitNow()
                 }
@@ -1629,6 +1664,8 @@ class DshChatBackend(
                 if (type == "user/message" && d.o("source").str("kind") in HIDDEN_USER_KINDS) return
                 if (type == "session/title" && sid !in customTitles) d.str("title")?.takeIf { it.isNotBlank() }?.let { applyTitle(sid, it) }
                 if (sid != attachedId) return
+                jobs.event(sid, type, d, ev.long("time"))
+                if (type == "job/registered" || type == "job/settled") refreshJobs(coalesce = true)
                 val changed = transcript.apply(ev)
                 if (type in FACT_EVENTS) refreshFacts(type)
                 if (type == "turn/end") {
@@ -1661,6 +1698,7 @@ class DshChatBackend(
 
     /** Everything that may have been missed while the event stream was down (on [worker]). */
     private suspend fun resync() {
+        refreshJobs()
         scheduleRefresh()
         attachedId?.takeIf { it in knownSnapshot() }?.let { catchUp(it) }
     }
