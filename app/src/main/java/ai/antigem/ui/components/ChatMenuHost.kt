@@ -316,7 +316,10 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
                         room.coerceIn(0f, bounds.height).toDp()
                     }
                     val viewport = if (entry.kind.fixedViewport) with(density) {
-                        pickerMenuSize(bounds.width.toDp(), bounds.height.toDp(), space)
+                        pickerMenuSize(
+                            entry.kind, bounds.width.toDp(), bounds.height.toDp(), space,
+                            windowHeight = LocalWindowInfo.current.containerSize.height.toDp()
+                        )
                     } else null
                     val width = viewport?.width ?: with(density) { (bounds.width.toDp() - 16.dp).coerceIn(0.dp, entry.maxWidth) }
                     val height = when {
@@ -346,11 +349,20 @@ internal fun commandMenuBounds(origin: Rect, available: Rect, minimumHeight: Flo
     if (origin.top - available.top >= minimumHeight) available.copy(bottom = minOf(available.bottom, origin.top))
     else available
 
-/** The available height already excludes the IME, bars, cutouts and any space outside the host. */
-internal fun pickerMenuSize(width: Dp, height: Dp, anchorSpace: Dp): DpSize = DpSize(
-    width = minOf(480.dp, width * .9f, width - 16.dp).coerceAtLeast(0.dp),
-    height = minOf(620.dp, height * .75f, anchorSpace - 16.dp).coerceAtLeast(0.dp)
-)
+/** Base the model cap on the whole window so showing the keyboard doesn't halve the remaining space again. */
+internal fun pickerMenuSize(
+    kind: ChatMenuKind,
+    width: Dp,
+    height: Dp,
+    anchorSpace: Dp,
+    windowHeight: Dp
+): DpSize {
+    val available = minOf(620.dp, height * .75f, anchorSpace - 16.dp).coerceAtLeast(0.dp)
+    return DpSize(
+        width = minOf(480.dp, width * .9f, width - 16.dp).coerceAtLeast(0.dp),
+        height = if (kind == ChatMenuKind.Models) minOf(available, windowHeight * .5f) else available
+    )
+}
 
 /** Miuix 0.9.5-rc06 GlassPopupSurface placement, in window pixels. Keep
  * the same anchor edge even when the panel must scroll in a short window. */
@@ -361,10 +373,12 @@ internal fun chatMenuPanel(
     margin: Float,
     alignment: Alignment.Horizontal,
     direction: LayoutDirection,
-    besideRow: Boolean = false
+    kind: ChatMenuKind = ChatMenuKind.Actions
 ): Rect {
+    val besideRow = kind.besideAnchor
+    val horizontalBounds = if (kind == ChatMenuKind.Models) bounds else origin
     val leftLimit = bounds.left + margin
-    val left = (origin.left + alignment.align(size.width, origin.width.roundToInt(), direction))
+    val left = (horizontalBounds.left + alignment.align(size.width, horizontalBounds.width.roundToInt(), direction))
         .coerceIn(leftLimit, (bounds.right - size.width - margin).coerceAtLeast(leftLimit))
     val topLimit = minOf(bounds.top + margin, origin.top).coerceAtLeast(bounds.top)
     val startBelow = if (besideRow) origin.bottom + margin else origin.top
@@ -429,7 +443,7 @@ private fun BoxScope.AnchoredMenu(
             Modifier.layout { measurable, constraints ->
                 val child = measurable.measure(constraints)
                 val panel = chatMenuPanel(origin, bounds, IntSize(child.width, child.height),
-                    8.dp.toPx(), entry.horizontalAlignment, direction, besideRow = entry.kind.besideAnchor)
+                    8.dp.toPx(), entry.horizontalAlignment, direction, entry.kind)
                 // The visible button can be well inside a clamped panel, especially
                 // beside a landscape cutout. Scale from its actual position.
                 val pivot = TransformOrigin(
