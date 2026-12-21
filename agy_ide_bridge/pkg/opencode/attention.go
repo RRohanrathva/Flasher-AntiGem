@@ -28,6 +28,7 @@ func (m *Manager) watchEvents(address, password string, exited <-chan struct{}) 
 		connected := m.readEvents(address, password, exited, final)
 		m.mu.Lock()
 		if m.exited == exited {
+			m.toolNames = nil
 			m.commands.Disconnect(false)
 		}
 		m.mu.Unlock()
@@ -130,7 +131,7 @@ func (m *Manager) attnEvent(raw []byte, final map[string]string, exited <-chan s
 	}
 	switch e.Type {
 	case "session.execution.started", "session.execution.succeeded", "session.execution.failed",
-		"session.execution.interrupted", "session.idle", "session.tool.called", "session.text.ended",
+		"session.execution.interrupted", "session.idle", "session.tool.input.started", "session.tool.called", "session.text.ended",
 		"permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled":
 	default:
 		return
@@ -146,9 +147,11 @@ func (m *Manager) attnEvent(raw []byte, final map[string]string, exited <-chan s
 	}
 	// Ignore late frames from a previous server after restart.
 	m.mu.Lock()
-	if m.exited == exited {
-		m.commandEvent(sid, e.Type, d)
+	if m.exited != exited {
+		m.mu.Unlock()
+		return
 	}
+	m.commandEvent(sid, e.Type, d)
 	m.mu.Unlock()
 	a := attention.Default()
 	switch e.Type {

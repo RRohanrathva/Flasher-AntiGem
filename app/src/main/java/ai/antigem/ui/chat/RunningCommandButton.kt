@@ -8,17 +8,15 @@ import ai.antigem.data.agent.RunningCommandKillScope
 import ai.antigem.data.preferences.JumpButtonConfig
 import ai.antigem.data.preferences.JumpButtonPosition
 import ai.antigem.i18n.L
-import ai.antigem.theme.AppColors
 import ai.antigem.theme.ChatType
-import ai.antigem.theme.ThemeTokens
 import ai.antigem.ui.components.ChatDropdownMenu
 import ai.antigem.ui.components.ChatMenuDivider
 import ai.antigem.ui.components.ChatMenuKind
+import ai.antigem.ui.components.ChatSurface
 import ai.antigem.ui.components.chatAnchor
+import ai.antigem.ui.components.chatGlass
 import ai.antigem.ui.components.formatDuration
 import ai.antigem.ui.components.rememberChatAnchor
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -33,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -63,14 +60,12 @@ internal fun RunningCommandButton(viewModel: ChatViewModel, chat: String, config
     var failed by remember(chat) { mutableStateOf<RunningCommand?>(null) }
     val right = config.position != JumpButtonPosition.RIGHT
     val side = if (right) JumpButtonPosition.RIGHT else JumpButtonPosition.LEFT
-    val fill = if (rows.all { it.state == CommandState.STOPPING }) AppColors.warning else AppColors.success
     val label = L.chat.commands.running(rows.size)
     Box(
         Modifier.widthIn(max = 820.dp)
             .jumpPlacement(config.copy(position = side, sideOffsetDp = 10))
             .size(48.dp)
             .chatAnchor(anchor, 24.dp)
-            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() }, indication = null,
                 role = Role.Button, onClick = { open = !open }
@@ -82,14 +77,14 @@ internal fun RunningCommandButton(viewModel: ChatViewModel, chat: String, config
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(40.dp).shadow(3.dp, CircleShape).background(fill, CircleShape)
-                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape).padding(5.dp),
+            Modifier.size(40.dp).shadow(2.dp, CircleShape)
+                .chatGlass(CircleShape, ChatSurface.FLOATING).padding(5.dp),
             contentAlignment = Alignment.Center
         ) {
             BasicText(
                 if (rows.size > 99) "99+" else rows.size.toString(),
                 modifier = Modifier.clearAndSetSemantics {},
-                style = ChatType.title.copy(color = ThemeTokens.on(fill), fontWeight = FontWeight.Bold),
+                style = ChatType.title.copy(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold),
                 autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 17.sp),
                 maxLines = 1
             )
@@ -99,7 +94,7 @@ internal fun RunningCommandButton(viewModel: ChatViewModel, chat: String, config
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     ChatDropdownMenu(
         anchor = anchor, expanded = open, onDismissRequest = { open = false },
-        kind = ChatMenuKind.Commands, maxWidth = 348.dp, maxHeight = 400.dp,
+        kind = ChatMenuKind.Commands, maxWidth = 304.dp, maxHeight = 400.dp,
         horizontalAlignment = if (right != rtl) Alignment.End else Alignment.Start
     ) {
         Row(
@@ -163,14 +158,12 @@ private fun CommandRows(
                     }
                     val duration = formatDuration((now - command.startedAtMs).coerceAtLeast(1_000L))
                     val elapsed = if (command.startTimeEstimated) "≈$duration" else duration
-                    Box(Modifier.size(7.dp).background(if (stopping) AppColors.warning else AppColors.success, CircleShape))
-                    Spacer(Modifier.width(7.dp))
                     Text(
                         "$mode · $elapsed", style = ChatType.effort, color = colors.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
                     if (!stopping && !confirm && pending == null && command.killScope != RunningCommandKillScope.NONE) {
-                        CommandAction(stop, colors.error) {
+                        CommandAction(stop, colors.onSurface) {
                             confirming = command
                         }
                     }

@@ -295,15 +295,20 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
                 .focusProperties { onExit = { if (entry.shown) cancelFocusChange() } }.focusGroup()
         ) {
             MenuWindow { safeArea ->
-                val bounds = hostBounds.intersect(safeArea)
+                val available = hostBounds.intersect(safeArea)
                 val ready = LocalUiPopupDelegate.current.overlayReady(
                     dismissIme = keyboard && entry.kind == ChatMenuKind.Actions,
                     onDismissRequest = entry.dismiss
                 )
-                if (ready && !bounds.isEmpty) {
+                if (ready && !available.isEmpty) {
                     LaunchedEffect(entry) { if (entry.requested) entry.shown = true }
                     val density = LocalDensity.current
                     val origin = if (entry.valueRow && !anchor.value.isEmpty) anchor.value else rect
+                    // Keep the process list above its button even when a short list would fit
+                    // below it. Measure and place in the same region so adding rows only grows up.
+                    val bounds = if (entry.kind == ChatMenuKind.Commands) {
+                        commandMenuBounds(origin, available, with(density) { 76.dp.toPx() })
+                    } else available
                     val space = with(density) {
                         val room = if (entry.kind.besideAnchor)
                             maxOf(bounds.bottom - origin.bottom, origin.top - bounds.top)
@@ -335,6 +340,11 @@ internal fun ChatMenuHost(host: ChatOverlays, scene: ChatBackdrop?) {
         }
     }
 }
+
+/** Fall back to the full safe window if there's no room for even one action above the badge. */
+internal fun commandMenuBounds(origin: Rect, available: Rect, minimumHeight: Float): Rect =
+    if (origin.top - available.top >= minimumHeight) available.copy(bottom = minOf(available.bottom, origin.top))
+    else available
 
 /** The available height already excludes the IME, bars, cutouts and any space outside the host. */
 internal fun pickerMenuSize(width: Dp, height: Dp, anchorSpace: Dp): DpSize = DpSize(

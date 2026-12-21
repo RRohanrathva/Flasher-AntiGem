@@ -40,13 +40,14 @@ const startTimeout = 45 * time.Second
 
 // Manager owns the OpenCode server process and serves /api/opencode/.
 type Manager struct {
-	commands commands.Tracker
+	commands     commands.Tracker
 	HomeDir      string
 	WorkspaceDir string
 	// BinPath is the --opencode-bin flag ("" = look it up).
 	BinPath string
 
 	mu        sync.Mutex
+	toolNames map[string]map[toolInputKey]string // session → pending input names, guarded by mu
 	cmd       *exec.Cmd
 	exited    chan struct{}
 	address   string
@@ -397,6 +398,7 @@ func (m *Manager) start() error {
 	}()
 
 	m.mu.Lock()
+	m.toolNames = nil
 	m.commands.Disconnect(true)
 	m.cmd, m.exited, m.address, m.password, m.startedAt = cmd, exited, addr.String(), password, time.Now()
 	m.mu.Unlock()

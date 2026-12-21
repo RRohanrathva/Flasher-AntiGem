@@ -16,6 +16,7 @@
 | [3 · Chat frame and header](03-chat-frame.md) | Complete | User approved proceeding to Phase 4 |
 | [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. [Tool image grouping](#2026-12-21--tool-image-grouping) passed unit tests. Phone review and longer cases pending |
 | [5 · Composer and footer](05-composer.md) | Awaiting retest | User reported the reinstall working. Slow loading unconfirmed |
+| [Running processes](#2026-12-21--process-count-theme-and-placement) | Android source updated | Theme, placement and dismissal awaiting phone review |
 | [Chat questions](#2026-12-21--chat-questions) | Collapsible Android panel and Codex async questions in source | Local CLI replies confirmed. Android compilation, unit tests and phone review pending |
 | [Reading voices](#2026-12-21--reading-voices) | Independent chat and Jarvis profiles, account voices and [online replay](#2026-12-21--online-replay) | 25 targeted tests passed. Back and playback need phone review |
 | [Live chat recovery](#2026-12-21--live-chat-recovery) | Debug compilation and targeted regression tests passed | Phone and peak memory review pending |
@@ -36,6 +37,10 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-21 · Process count theme and placement
+
+The count now uses the same floating surface and text color as the chat controls. It follows [Eta’s floating button](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L911-L960) with AntiGem’s static count and 48 dp target. The process list opens above the button and scrolls within that space, using the full safe window only when there is too little room for an action. Process labels replace colored dots. Added placement cases for short lists and short windows. Compilation, tests and phone review pending.
 
 ### 2026-12-21 · Running process count
 

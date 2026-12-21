@@ -17,7 +17,7 @@ The new paths still need runtime validation against the installed agent versions
 
 ## Android chat
 
-[RunningCommandButton](../../app/src/main/java/ai/antigem/ui/chat/RunningCommandButton.kt) shows the count of confirmed processes that have reached five seconds. The circle sits above the composer on the right, switching sides when the jump button occupies the right edge. Tapping it opens a scrollable list with foreground or background status and elapsed time. An approximate time is prefixed with ≈. The circle and list disappear together when the last entry clears.
+[RunningCommandButton](../../app/src/main/java/ai/antigem/ui/chat/RunningCommandButton.kt) shows the count of confirmed processes that have reached five seconds. The circle uses the chat theme and sits above the composer on the right, switching sides when the jump button occupies the right edge. Tapping it opens a scrollable list directly above the circle when space allows. Each row shows foreground or background status and elapsed time. An approximate time is prefixed with ≈. The circle and list disappear together when the last entry clears.
 
 Stop actions inside the list ask for confirmation and distinguish a single command from a whole turn. The original tool cards and composer retain their existing Stop behavior.
 
