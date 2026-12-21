@@ -51,7 +51,7 @@ object ChatWallpaper {
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    var selection by mutableStateOf(AUTOMATIC)
+    var selection by mutableStateOf(NONE)
         private set
     var artFade by mutableFloatStateOf(.1f)
         private set
@@ -79,10 +79,9 @@ object ChatWallpaper {
         sp = prefs
         // A dormant standalone photo must never reappear just because the app was updated.
         hasPicture = prefs.getBoolean(KEY_HAS_PICTURE, false)
-        val initial = if (prefs.getString("chat_wallpaper_mode", null) == "NONE") NONE else AUTOMATIC
         selection = prefs.getString(KEY_SELECTION, null)?.takeIf {
             it == NONE || it == AUTOMATIC || (it == PICTURE && hasPicture) || themeHasArt(it)
-        } ?: initial
+        } ?: NONE
         artFade = prefs.getFloat(KEY_ART_FADE, .1f).coerceIn(0f, .95f)
         fade = prefs.getFloat(KEY_FADE, .55f).coerceIn(0f, .95f)
         soften = prefs.getBoolean(KEY_BLUR, true)

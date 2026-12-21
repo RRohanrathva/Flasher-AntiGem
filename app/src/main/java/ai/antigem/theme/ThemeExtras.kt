@@ -167,6 +167,9 @@ fun Modifier.themeArtPreview(t: AppTheme): Modifier {
     })
 }
 
+// Scrolling through the gallery should leave worker threads free for the rest of the app.
+private val thumbnailDispatcher by lazy { kotlinx.coroutines.Dispatchers.Default.limitedParallelism(2) }
+
 /** Theme cards' finished wallpapers ("theme|source|colors|size" → picture): drawn once, then only copied. Up to 12 MB. */
 private val cardWallpapers by lazy {
     object : android.util.LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
@@ -180,29 +183,23 @@ private val cardPictureStamps by lazy { java.util.concurrent.ConcurrentHashMap<S
 /** Lets the theme cards' pictures go (the app is low on memory); they are drawn again when shown. */
 fun trimThemeCardWallpapers() = cardWallpapers.evictAll()
 
-/**
- * [t]'s wallpaper on its card in the theme pickers (Settings → Themes, the sidebar's theme panel): its drawn art laid
- * out across a phone screen's width at the card's proportions (the whole scene, scaled down), or a small copy of a
- * custom theme's own picture under its fade. Shown even while Chat wallpaper is None: the card shows what the theme
- * has. Nothing for a theme without a wallpaper.
- *
- * Never on the main thread and never twice: each card's finished picture is drawn once on a background thread and
- * kept (up to 12 MB, all cards together), so showing, scrolling and opening the pickers again only copy it. Until it is
- * ready (the first time only) the card shows the theme's plain background.
- */
+/** Keep mounted thumbnails visible while a page slides out. Only a settled page starts new work. */
 @Composable
-fun Modifier.themeCardWallpaper(t: AppTheme): Modifier {
+fun Modifier.themeCardWallpaper(t: AppTheme, load: Boolean = true): Modifier {
     val art = artFor(t)
     if (art == null && t.wallpaper != AppTheme.WALLPAPER_IMAGE) return this
-    val base = remember(t) { runCatching { ThemeManager.schemeOf(t).background }.getOrDefault(Color.Black) }
+    val base = remember(t) {
+        t.colors["background"]?.let { Color(it.toInt()) }
+            ?: runCatching { ThemeManager.schemeOf(t).background }.getOrDefault(Color.Black)
+    }
     val fade = t.wallpaperFade ?: 0.5f
     val density = androidx.compose.ui.platform.LocalDensity.current
     val screenWidth = with(density) { androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp.toPx() }.coerceAtLeast(1f)
     // a custom picture's file time is part of the key: a new picture is drawn again (art never changes: 0)
     // Every step below is guarded: a card that can't get its wallpaper (any error, out of memory) stays a plain card,
     // it never takes the app down. Only coroutine cancellation (the card left the screen) is passed on, as it must be.
-    val stamp = androidx.compose.runtime.produceState(if (art != null) 0L else cardPictureStamps[t.id] ?: -1L, t.id, t.wallpaper) {
-        if (art == null) {
+    val stamp = androidx.compose.runtime.produceState(if (art != null) 0L else cardPictureStamps[t.id] ?: -1L, t.id, t.wallpaper, load) {
+        if (art == null && load) {
             try {
                 value = ChatWallpaper.themeImageStamp(t.id).also { cardPictureStamps[t.id] = it }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -212,37 +209,37 @@ fun Modifier.themeCardWallpaper(t: AppTheme): Modifier {
         }
     }.value
     var cardSize by remember { androidx.compose.runtime.mutableStateOf(IntSize.Zero) }
-    // bumped when this card's picture is ready: the card draws again (reads it in its draw)
-    val ready = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    fun keyOf(size: IntSize) = "${t.id}|${t.wallpaper}|$stamp|${base.value}|$fade|${size.width}x${size.height}|${screenWidth.toInt()}|${density.density}"
-    androidx.compose.runtime.LaunchedEffect(keyOf(cardSize)) {
+    // Limit bitmap size even on wide tablets. Keep the scene's aspect ratio when scaling.
+    val target = remember(cardSize) {
+        val longest = maxOf(cardSize.width, cardSize.height)
+        if (longest <= 480) cardSize else IntSize(
+            (cardSize.width * 480 / longest).coerceAtLeast(1),
+            (cardSize.height * 480 / longest).coerceAtLeast(1)
+        )
+    }
+    val key = "${t.id}|${t.wallpaper}|$stamp|${base.value}|$fade|$target|${screenWidth.toInt()}|${density.density}"
+    // Hold the visible image locally so cache eviction cannot blank a mounted row.
+    val thumbnail = remember(key) { androidx.compose.runtime.mutableStateOf(cardWallpapers.get(key)) }
+    if (load && target.width > 0 && target.height > 0 && stamp >= 0) androidx.compose.runtime.LaunchedEffect(key) {
         try {
-            if (cardSize.width <= 0 || cardSize.height <= 0 || stamp < 0) return@LaunchedEffect
-            val key = keyOf(cardSize)
-            if (cardWallpapers.get(key) != null) return@LaunchedEffect
+            if (thumbnail.value != null) return@LaunchedEffect
             val picture = if (art == null) ChatWallpaper.themeThumbnail(t) ?: return@LaunchedEffect else null
-            val size = cardSize
-            val image = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                renderCardWallpaper(size, density, base, art, picture, fade, screenWidth)
+            val image = kotlinx.coroutines.withContext(thumbnailDispatcher) {
+                renderCardWallpaper(target, density, base, art, picture, fade, screenWidth)
             }
             cardWallpapers.put(key, image)
-            ready.intValue++
+            thumbnail.value = image
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
-            // OutOfMemoryError included: a plain card beats a crash
+            // A failed thumbnail still leaves the scene's base color and label.
         }
     }
-    return this
-        .onSizeChanged { cardSize = it }
-        .drawBehind {
-            ready.intValue
-            try {
-                cardWallpapers.get(keyOf(IntSize(size.width.toInt(), size.height.toInt())))?.let { drawImage(it) }
-            } catch (_: Throwable) {
-                // nothing drawn: the theme's plain background shows
-            }
-        }
+    return this.onSizeChanged { cardSize = it }.drawBehind {
+        val image = thumbnail.value
+        if (image == null) drawRect(base)
+        else drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+    }
 }
 
 /**
