@@ -36,6 +36,12 @@
 
 ## Phase log
 
+### 2026-12-21 · 8.2 · Settings search refresh
+
+Compared query and list state in the pinned [Eta model picker](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/AgentModelPicker.kt#L654-L684) (GPLv3). AntiGem keeps its background index and the current query’s matches available while the index refreshes. New input searches the last successful index. A failed initial load still offers Retry.
+
+Added `SettingsSearchRefreshTest` for a server list change followed by another query in the same search. Compilation, test execution and phone review pending.
+
 ### 2026-12-21 · Chat wallpaper
 
 Android chat now supports the 18 drawings from AntiGem’s `standalone` merge base `a8045999`. The drawings and photo decoder survived the Phase 1 migration. Only chat uses the new selection. The gallery keeps each scene’s sky color while Eta supplies the controls and text. New selections default to Mountain Mist in light mode and Nebula in dark mode. A previous explicit None stays plain. Legacy personal photos stay hidden until picked again.
