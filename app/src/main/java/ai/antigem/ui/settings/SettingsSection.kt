@@ -11,6 +11,7 @@ import ai.antigem.i18n.L
 enum class SettingsSection(private val titleText: () -> String, private val subtitleText: () -> String) {
     MAIN({ L.common.settings }, { L.settings.dialog.configureYourAntigemExperience }),
     CHAT_NAVIGATION({ L.settings.home.chat }, { L.settings.home.chatHint }),
+    READ_ALOUD({ L.components.readAloud.readAloud }, { L.speech.chatHint }),
     MESSAGE_DETAILS({ L.settings.personal.messageDetails }, { L.settings.personal.messageDetailsHint }),
     AGENT_STEPS({ L.settings.personal.agentSteps }, { L.settings.personal.agentStepsHint }),
     CHAT_LINKS({ L.settings.personal.chatLinks }, { L.settings.personal.chatLinksHint }),
@@ -251,7 +252,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         TEAMS_RULE -> TEAMS_FRESH
         TEAMS_CARRY -> TEAMS_RULE
         GLASS_MOTION, THEMES, TEXT_SIZE, CUSTOM_FONTS, PETS -> APPEARANCE
-        MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP -> CHAT_NAVIGATION
+        READ_ALOUD, MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP -> CHAT_NAVIGATION
         PILL_HANDLE, PILL_PAGES, PILL_OVERVIEW, PILL_POSITION -> FLOATING_PILLS
         LANGUAGE_STORE, LANGUAGE_CREATE -> LANGUAGE
         HOME_WIDGETS, HOME_LOOK, HOME_CHATS, HOME_MENU, HOME_SCRIPTS, HOME_TERMINAL, HOME_SECURITY -> HOME_SCREEN

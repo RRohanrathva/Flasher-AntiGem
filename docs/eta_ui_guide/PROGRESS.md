@@ -16,6 +16,7 @@
 | [3 · Chat frame and header](03-chat-frame.md) | Complete | User approved proceeding to Phase 4 |
 | [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. [Tool image grouping](#2026-12-21--tool-image-grouping) passed unit tests. Phone review and longer cases pending |
 | [5 · Composer and footer](05-composer.md) | Awaiting retest | User reported the reinstall working. Slow loading unconfirmed |
+| [Reading voices](#2026-12-21--reading-voices) | Independent chat and Jarvis profiles, account voices and block playback | Debug compilation and 18 targeted tests passed. Phone review pending |
 | [Live chat recovery](#2026-12-21--live-chat-recovery) | Debug compilation and targeted regression tests passed | Phone and peak memory review pending |
 | [6 · Sidebar](06-sidebar.md) | Awaiting retest | Settings preparation, fade and paired slide uncompiled |
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
@@ -34,6 +35,12 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-21 · Reading voices
+
+Compared Mangi-11’s pinned Eta [SpeechAccountVoiceSheet.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/voice/SpeechAccountVoiceSheet.kt), [SpeechTtsProviderFields.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/voice/SpeechTtsProviderFields.kt), [ChatMessageItem.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/ChatMessageItem.kt#L925) and AgentChatBody.kt (GPLv3). AntiGem keeps the reply action, manual playback, Android range highlighting and full-screen reader. Online audio highlights the playing block. The Settings sheet uses the shared Settings surface and searchable voice names and IDs. Jarvis keeps its quiet mode, delivery controls and device fallback. Chat & navigation → Read aloud has its own provider selection, keys and voice preferences.
+
+Android debug compilation succeeded on December 21. All 18 targeted unit tests passed with no skips (3 OnlineReader, 6 SpeechApi, 6 SpeechChunks and 3 ReplyControls). Live services and phone playback remain untested. Check new and upgraded profiles, key copy and removal, account pagination, custom JSON, a failed test, stopping during a request, pause and seek during prefetch, audio focus loss, narrow screens, large type, RTL and TalkBack. Review billing with a short sample before trying a long reply.
 
 ### 2026-12-21 · Tool image grouping
 

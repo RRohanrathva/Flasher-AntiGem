@@ -161,7 +161,7 @@ internal fun ReadAloudState.positionLabel(): String {
     return if (isPaused) "${L.common.paused} · $position" else position
 }
 
-/** Progress is measured in sentences and the spoken part of the current sentence, never wall time. */
+/** Device progress uses sentence and word offsets. Online progress uses the audio position within a block. */
 internal fun readingProgress(index: Int, count: Int, end: Int, length: Int): Float {
     if (count <= 0) return 0f
     val part = if (length > 0) end.coerceIn(0, length).toFloat() / length else 0f
@@ -176,7 +176,10 @@ internal fun ReadAloudProgressTrack(state: ReadAloudState, modifier: Modifier = 
     val length = state.segments.getOrNull(index)?.text?.length ?: 0
     Spacer(modifier.fillMaxWidth().height(3.dp).drawBehind {
         val position = word.value
-        val fraction = readingProgress(index, state.segments.size,
+        val audio = position.audioFraction
+        val fraction = if (position.segmentIndex == index && audio != null) {
+            (index + audio) / state.segments.size.coerceAtLeast(1)
+        } else readingProgress(index, state.segments.size,
             if (position.segmentIndex == index) position.wordEnd else 0, length)
         val corner = CornerRadius(size.height / 2)
         drawRoundRect(colors.onSurface.copy(alpha = .09f), cornerRadius = corner)
