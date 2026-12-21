@@ -407,6 +407,11 @@ class ClaudeBridgeClient(
                     .onFailure { webSocket.cancel(); close() }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // Reply to the peer's close so onClosed can finish the flow and trigger reconnect.
+                webSocket.close(1000, null)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 trySendBlocking(ClaudeSocketEvent.Closed(null))
                 close()

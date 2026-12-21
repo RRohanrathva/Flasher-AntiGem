@@ -353,8 +353,10 @@ fun ChatScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppForegrounded()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.agyBackend.onChatHidden()
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppForegrounded()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -479,6 +481,7 @@ fun ChatScreen(
     val bridgeStatusMessage by viewModel.bridgeStatusMessage.collectAsState()
     val isServerOnline by viewModel.isServerOnline.collectAsState()
     val isReconnecting by viewModel.isReconnecting.collectAsState()
+    val agyReadFailed by viewModel.agyBackend.readFailed.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
     val conversationError by viewModel.conversationError.collectAsState()
     val activeInstances by viewModel.activeInstances.collectAsState()
@@ -2254,7 +2257,7 @@ fun ChatScreen(
 
         // Disconnection / Reconnecting Inline Banner (Compact, non-intrusive with Reconnect action)
         AnimatedVisibility(
-            visible = isAgyChat && (isServerOnline == false || isReconnecting) && messages.isNotEmpty() && !inputExpanded,
+            visible = isAgyChat && (isServerOnline == false || agyReadFailed || isReconnecting) && messages.isNotEmpty() && !inputExpanded,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
@@ -2292,7 +2295,7 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isReconnecting) L.chat.screen.connectingToAntigravity else L.chat.screen.antigravityDisconnected,
+                            text = if (isReconnecting) L.chat.screen.reconnectingToAntigravity else L.chat.screen.antigravityDisconnected,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = if (isReconnecting) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
@@ -2529,7 +2532,8 @@ fun ChatScreen(
             pickerVisible = showModelSelector || showAttachmentSelector,
             restoreEditor = windowVisible && !showSettingsDialog && !showAttachFromFiles,
             agent = currentConv?.agent ?: newChatAgent,
-            isOnline = if (isAgyChat && customAgy) systemConnectionState.isReady && enabledModels.isNotEmpty() && currentConv?.isCloud != true
+            isOnline = if (isAgyChat && (isReconnecting || agyReadFailed)) false
+                else if (isAgyChat && customAgy) systemConnectionState.isReady && enabledModels.isNotEmpty() && currentConv?.isCloud != true
                 else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
                 else if (ai.antigem.ui.dsh.isDshChatOnScreen()) !ai.antigem.ui.dsh.dshStateOnScreen().isBlocking
                 else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.OFFLINE && codexState != ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.antigem.data.agent.codex.CodexState.DISABLED && codexState != ai.antigem.data.agent.codex.CodexState.OUTDATED
@@ -2541,7 +2545,9 @@ fun ChatScreen(
                 else -> customAgy || systemConnectionState.isAuth
             },
             needsApiModel = needsApiModel,
-            offlineMessage = if (ai.antigem.ui.local.isLocalChatOnScreen()) L.chat.screen.downloadTheRuntimeAndAModel2
+            offlineMessage = if (isAgyChat && isReconnecting) L.chat.screen.reconnectingToAntigravity
+            else if (isAgyChat && agyReadFailed) L.chat.screen.antigravityDisconnected
+            else if (ai.antigem.ui.local.isLocalChatOnScreen()) L.chat.screen.downloadTheRuntimeAndAModel2
             else if (ai.antigem.ui.dsh.isDshChatOnScreen()) when (ai.antigem.ui.dsh.dshStateOnScreen()) {
                 ai.antigem.data.agent.dsh.DshState.NOT_INSTALLED -> L.chat.screen.dshIsNotInstalledOnThe
                 ai.antigem.data.agent.dsh.DshState.DISABLED, ai.antigem.data.agent.dsh.DshState.OUTDATED -> L.chat.screen.restartTheServerToUseDsh

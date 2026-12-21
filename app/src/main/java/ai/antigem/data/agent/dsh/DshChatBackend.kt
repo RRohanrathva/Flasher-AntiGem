@@ -16,6 +16,7 @@ import ai.antigem.data.agent.opencode.obj
 import ai.antigem.data.agent.opencode.str
 import ai.antigem.data.memory.MemoryPageTooLarge
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
+import ai.antigem.domain.chat.BridgeEventCursor
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatAttachment
@@ -220,8 +221,7 @@ class DshChatBackend(
     private data class SessionModel(val selection: DshTranscript.ModelSelection, val observedAt: Long)
     /** Messages waiting for a chat's reply to end, by chat. */
     private val queues = HashMap<String, MutableList<Queued>>()
-    /** Last bridge event sequence number seen (-1: none yet). */
-    private var lastSeq = -1L
+    private val eventsCursor = BridgeEventCursor()
     private var loopJob: Job? = null
     private var eventsJob: Job? = null
     private var emitJob: Job? = null
@@ -285,7 +285,7 @@ class DshChatBackend(
             var backoff = 1_000L
             while (isActive) {
                 var off = false
-                client.events(if (lastSeq >= 0) lastSeq + 1 else -1).collect { ev ->
+                client.events(eventsCursor.since).collect { ev ->
                     when (ev) {
                         is DshSocketEvent.Opened -> backoff = 1_000L
                         is DshSocketEvent.Frame -> handleFrame(ev.frame)
@@ -1526,10 +1526,8 @@ class DshChatBackend(
                 if (starting) { serverStarting = true; startLineUntil = 0L } else serverStarted()
                 when (f.str("event")) {
                     "attached" -> {
-                        val since = lastSeq + 1
-                        val missed = lastSeq >= 0 && (bufStart > since || next < since)
-                        lastSeq = next - 1
-                        if (missed) resync() else attachedId?.takeIf { it in knownSnapshot() && lastSeq >= 0 }?.let { catchUp(it) }
+                        val missed = eventsCursor.attached(bufStart, next)
+                        if (missed) resync() else attachedId?.takeIf { it in knownSnapshot() && next > 0 }?.let { catchUp(it) }
                         if (_state.value != DshState.READY) backendScope.launch { refreshStatus() }
                     }
                     "exited" -> {
@@ -1549,7 +1547,11 @@ class DshChatBackend(
                 emitNow()
             }
             "bridge_line" -> {
-                f.long("seq")?.let { if (it > lastSeq) lastSeq = it }
+                f.long("seq")?.let { seq ->
+                    val expected = eventsCursor.since
+                    if (!eventsCursor.accept(seq)) return
+                    if (expected >= 0 && seq > expected) resync()
+                }
                 val d = f.o("data") ?: return
                 val method = d.str("method") ?: return
                 val params = d.o("params") ?: JsonObject(emptyMap())

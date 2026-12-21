@@ -17,6 +17,7 @@ import ai.antigem.data.agent.opencode.obj
 import ai.antigem.data.agent.opencode.str
 import ai.antigem.data.memory.MemoryPageTooLarge
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
+import ai.antigem.domain.chat.BridgeEventCursor
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatAttachment
@@ -378,8 +379,7 @@ class CodexChatBackend(
     private val localConversations = LinkedHashMap<String, Conversation>()
     private val pendingAll = LinkedHashMap<String, CodexPending>()
     private var lastServerList: List<Conversation> = emptyList()
-    /** Last bridge event sequence number seen (-1: none yet). */
-    private var lastSeq = -1L
+    private val eventsCursor = BridgeEventCursor()
     private var turnStartedAt = 0L
     private var loopJob: Job? = null
     private var eventsJob: Job? = null
@@ -416,7 +416,7 @@ class CodexChatBackend(
             var backoff = 1_000L
             while (isActive) {
                 var off = false
-                client.events(if (lastSeq >= 0) lastSeq + 1 else -1).collect { ev ->
+                client.events(eventsCursor.since).collect { ev ->
                     when (ev) {
                         is CodexSocketEvent.Opened -> backoff = 1_000L
                         is CodexSocketEvent.Frame -> handleFrame(ev.frame)
@@ -2141,11 +2141,7 @@ class CodexChatBackend(
                 val bufStart = st.long("buffer_start") ?: 0L
                 when (f.str("event")) {
                     "attached" -> {
-                        val since = lastSeq + 1
-                        val numberingReset = next < since
-                        val missed = lastSeq >= 0 && (bufStart > since || numberingReset)
-                        // A reconnect replays from since. Advance only as those events arrive.
-                        if (lastSeq < 0 || numberingReset) lastSeq = next - 1
+                        val missed = eventsCursor.attached(bufStart, next)
                         if (missed) resync()
                         if (_state.value != CodexState.READY) backendScope.launch { refreshStatus() }
                     }
@@ -2161,8 +2157,9 @@ class CodexChatBackend(
             }
             "bridge_line" -> {
                 f.long("seq")?.let { seq ->
-                    if (seq <= lastSeq) return
-                    lastSeq = seq
+                    val expected = eventsCursor.since
+                    if (!eventsCursor.accept(seq)) return
+                    if (expected >= 0 && seq > expected) resync()
                 }
                 val d = f.o("data") ?: return
                 val method = d.str("method") ?: return

@@ -16,6 +16,7 @@
 | [3 · Chat frame and header](03-chat-frame.md) | Complete | User approved proceeding to Phase 4 |
 | [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. Longer cases pending |
 | [5 · Composer and footer](05-composer.md) | Awaiting retest | User reported the reinstall working. Slow loading unconfirmed |
+| [Live chat recovery](#2026-12-21--live-chat-recovery) | Debug compilation and targeted regression tests passed | Phone and peak memory review pending |
 | [6 · Sidebar](06-sidebar.md) | Awaiting retest | Settings preparation, fade and paired slide uncompiled |
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
 | [8 · Settings redesign](08-settings.md) | 8.0–8.0A complete · 8.0B implemented · 8.1 home inspected · 8.2 implemented · 8.3 and 8.4 implemented · 8.5–8.11 source passes | 8.2–8.11 awaiting compilation and phone review. Partial 8.0B main-window coverage. N09 fix and wider 8.1 checks pending |
@@ -33,6 +34,16 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-21 · Live chat recovery
+
+Automated follow-up on December 21. The Android debug unit test run passed 154 cases, including all eight AGY recovery cases. Two OpenCode tests skipped missing recordings. Three self-contained Codex transcript tests passed and nine requiring absent recordings were excluded. Go tests for the hub, Claude, Codex, DeepSeek Harness and OpenCode passed 117 cases with the live Codex voice test skipped. The phone scenarios and memory measurements below remain open.
+
+Local 3.0.0-beta.1 follow-up. A chat returning after at least 15 seconds in the background requests a fresh page if recent progress is missing. A successful send without a prompt echo or running state gets one read refresh after 10 seconds. Stop and queue actions retain the Phase 5 behavior below. Test an Android task switch lasting two minutes, a new chat with both subscriptions stalled and a local hub exit while replying. Include a manual server stop and confirm it stays stopped. Source changes only.
+
+Compared [Eta’s AgentChatInputBar.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatInputBar.kt#L511-L575) and AgentChatBody.kt (GPLv3) with [Phase 5](05-composer.md). AntiGem keeps its taller editor and separate Stop action. The existing banner announces recovery of the open Antigravity chat. The composer keeps drafts and the queue waits for a fresh page before sending. The last confirmed turn stays visible through a temporary disconnect.
+
+Source tests added. Compilation and phone review remain pending. Check a silent build, a connection cut while tools run, a reply completed offline, Stop, switching chats during backoff and an older page open during recovery. Compare peak memory and loaded step ranges on a long chat.
 
 ### 2026-12-20 · Shared chat previews and remote reconnects
 
