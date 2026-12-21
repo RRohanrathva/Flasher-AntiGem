@@ -1,5 +1,6 @@
 package ai.antigem.ui.components
 
+import ai.antigem.data.remote.PromptExpansion
 import ai.antigem.data.remote.SlashCommandItem
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
@@ -34,6 +35,22 @@ import org.junit.Test
 
 class ComposerOverlayTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun bareSlashShowsGuideOnceAboveThePluginSection() {
+        compose.setContent {
+            MaterialTheme {
+                ChatWindow(true, false, "slash-guide", AgentKind.CODEX) {
+                    SlashCommandOverlay(
+                        items = PromptExpansion.baseSlashItems(atStart = true), query = "",
+                        runsOnTap = { false }, onPick = {}, onDismiss = {}
+                    )
+                }
+            }
+        }
+        val guide = compose.onNodeWithText("/antigem", substring = true).assertIsDisplayed()
+        val plugins = compose.onNodeWithText("/plu:").assertIsDisplayed()
+        assertTrue(guide.fetchSemanticsNode().boundsInRoot.top < plugins.fetchSemanticsNode().boundsInRoot.top)
+    }
 
     @Test fun exactSkillAppearsAboveDescriptionMatchesEvenWhenItLoadsLate() {
         val commands = List(12) { SlashCommandItem("cmd$it", "/cmd$it", "Use AntiGem", "command") }

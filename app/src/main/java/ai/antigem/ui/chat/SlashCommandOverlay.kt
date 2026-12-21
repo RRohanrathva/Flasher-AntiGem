@@ -106,14 +106,19 @@ fun SlashCommandOverlay(
     if (items.isNotEmpty()) SideEffect { retained[0] = items to query }
     val (visibleItems, filter) = if (items.isEmpty()) retained[0] else items to query
     val browsing = slashSearchTerm(filter).isEmpty()
-    val groups: List<Pair<String?, List<SlashCommandItem>>> = remember(visibleItems, browsing) {
+    val groups: List<Pair<String?, List<SlashCommandItem>>> = remember(visibleItems, filter) {
         val rows = visibleItems.distinctBy { it.type to it.command }
         // A single untitled list preserves the ranking across skills, commands and plugins.
         if (!browsing) return@remember listOf(null to rows)
-        val order = listOf("plugin", "custom", "app", "command")
-        rows.groupBy { if (it.type in order) it.type else "skill" }
-            .toList()
-            .sortedBy { (type, _) -> order.indexOf(type).let { if (it < 0) order.size else it } }
+        val order = listOf(null, "plugin", "custom", "app", "command", "skill")
+        val sections = rows.groupBy {
+            when {
+                filter.isEmpty() && it.pinned -> null
+                it.type in order -> it.type
+                else -> "skill"
+            }
+        }
+        order.mapNotNull { type -> sections[type]?.let { type to it } }
     }
     val state = rememberLazyListState()
     // The agent can supply a better match after the user has finished typing.

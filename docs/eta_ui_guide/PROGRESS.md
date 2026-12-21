@@ -40,7 +40,9 @@
 
 Compared the pinned Eta [model picker](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/AgentModelPicker.kt#L654-L684) and [provider filtering](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/model/AgentModelPickerUiState.kt#L168-L178) (GPLv3). AntiGem keeps grouped browsing for `/` and the plugin browser. Typed searches rank skills and commands together, with exact names first. The popup returns to the top when a late agent response changes the leading match.
 
-Added ranking cases in `ComposerCommandsTest` and a delayed skill selection case in `ComposerOverlayTest`. Compilation, tests and phone review pending.
+Typing `/` at the start of a message puts the built-in `/antigem` guide above the sections. It appears once and keeps its usual question hint. A pre-existing custom command of the same name retains priority.
+
+Added ranking cases in `ComposerCommandsTest` and cases for guide placement and delayed skill selection in `ComposerOverlayTest`. Compilation, tests and phone review pending.
 
 ### 2026-12-21 · Inline chat wallpaper gallery
 

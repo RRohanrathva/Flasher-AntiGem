@@ -160,7 +160,7 @@ object PromptExpansion {
     fun baseSlashItems(atStart: Boolean = true): List<SlashCommandItem> = buildList {
         if (atStart && CustomSlashCommands.find(AntiGemGuide.COMMAND) == null) {
             add(SlashCommandItem(AntiGemGuide.COMMAND, "/antigem", ai.antigem.i18n.L.chat.appGuide.description,
-                "skill", argumentHint = ai.antigem.i18n.L.chat.appGuide.question))
+                "skill", argumentHint = ai.antigem.i18n.L.chat.appGuide.question, pinned = true))
         }
         add(SlashCommandItem("plu", "/plu:", "Use a custom AntiGem plugin and its skills", "plugin"))
         addAll(ai.antigem.data.egm.EgmManager.slashItems())
