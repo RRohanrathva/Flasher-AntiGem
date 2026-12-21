@@ -3668,6 +3668,8 @@
     "speech.pitchFallback": "Pitch applies to the fallback device voice.",
     "speech.previousBlock": "Previous block",
     "speech.nextBlock": "Next block",
+    "speech.finished": "Finished",
+    "speech.playAgain": "Play again",
     "components.readAloud.readAloud": "Read aloud",
     "components.readAloud.resume": "Resume",
     "components.readAloud.playbackSpeed": "Playback speed",

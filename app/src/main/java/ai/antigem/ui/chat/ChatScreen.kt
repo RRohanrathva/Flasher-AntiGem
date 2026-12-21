@@ -351,6 +351,10 @@ fun ChatScreen(
     var showArtifactsDrawer by rememberSaveable { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(Unit) {
+        val detach = ai.antigem.data.audio.ChatReadAloud.attachHost()
+        onDispose(detach)
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {

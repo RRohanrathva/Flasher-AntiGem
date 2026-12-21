@@ -39,10 +39,25 @@ class SpeechChunksTest {
         assertEquals(listOf("Title") + words, blocks.flatMap { it.text.split(Regex("\\s+")) })
     }
 
-    @Test fun prefetchWindowTracksLatencyAndNeverConsumesTheWholeClip() {
-        assertEquals(2000L, prefetchLeadMs(120, 30_000, 1f))
-        assertEquals(3250L, prefetchLeadMs(2500, 30_000, 1f))
-        assertEquals(6000L, prefetchLeadMs(25_000, 30_000, 1f))
-        assertEquals(1100L, prefetchLeadMs(25_000, 4000, 2f))
+    @Test fun prefetchUsesRemainingTimeSpeedAndAShortListeningGracePeriod() {
+        fun due(position: Int, duration: Int, speed: Float = 1f) =
+            shouldPrefetch(position, duration, speed, latencyMs = 1000, measuredChars = 150, nextChars = 180)
+        assertFalse(due(500, 10_000))
+        assertTrue(due(2000, 10_000))
+        assertFalse(due(4000, 14_100))
+        assertTrue(due(4100, 14_100))
+        assertFalse(due(7000, 30_000))
+        assertTrue(due(8000, 30_000))
+        assertTrue(due(10_000, 30_000, 2f))
+        assertTrue(due(2000, 0))
+        assertTrue(due(2000, -1))
+        assertFalse(due(0, -1))
+    }
+
+    @Test fun longUpcomingTextAndSlowProvidersGetMoreTime() {
+        assertFalse(shouldPrefetch(3000, 30_000, 1f, 7000, 100, 100))
+        assertTrue(shouldPrefetch(3000, 30_000, 1f, 7000, 100, 400))
+        assertTrue(shouldPrefetch(2000, 30_000, 1f, 25_000, 100, 100))
+        assertFalse(shouldPrefetch(500, 30_000, 1f, 25_000, 100, 100))
     }
 }

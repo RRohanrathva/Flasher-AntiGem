@@ -44,11 +44,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ReadAloudReaderOverlay(state: ReadAloudState, onDismiss: () -> Unit) {
+internal fun ReadAloudReaderOverlay(state: ReadAloudState, onCollapse: () -> Unit) {
     // A dialog lives in another Android window. Keep the speed menu and its focus in that window.
     val menus = remember { ChatOverlays() }
     Dialog(
-        onDismissRequest = { menus.menu?.dismiss?.invoke() ?: onDismiss() },
+        // Back closes the menu first, then collapses the reader into the mini-player.
+        onDismissRequest = { menus.menu?.dismiss?.invoke() ?: onCollapse() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         CompositionLocalProvider(
@@ -59,7 +60,7 @@ internal fun ReadAloudReaderOverlay(state: ReadAloudState, onDismiss: () -> Unit
                 .onSizeChanged { menus.windowSize = it }.onPreviewKeyEvent(menus::onKey)) {
                 Box(Modifier.fillMaxSize().safeDrawingPadding().hiddenWhileOffscreen(menus.menu == null),
                     contentAlignment = Alignment.TopCenter) {
-                    ReaderPage(state, onDismiss)
+                    ReaderPage(state, onCollapse)
                 }
                 ChatMenuHost(menus, null)
             }
@@ -152,7 +153,8 @@ private fun ReaderPage(state: ReadAloudState, onDismiss: () -> Unit) {
                 ) {
                     itemsIndexed(segments, key = { index, _ -> index }) { index, segment ->
                         ReaderSentence(
-                            text = segment.text, index = index, active = current == index, played = index < current,
+                            text = segment.text, index = index, active = current == index && !state.isFinished,
+                            played = index < current || state.isFinished,
                             paragraph = segment.paragraphBreakBefore, online = state.online, onClick = { seek(index, play = true) }
                         )
                     }

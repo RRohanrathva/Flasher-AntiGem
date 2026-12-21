@@ -51,6 +51,23 @@ internal fun onlineBlocks(sentences: List<SpeechSegment>): List<SpeechSegment> {
     return result
 }
 
-/** Lead time in wall-clock milliseconds. Never prefetch before playback has made progress. */
-internal fun prefetchLeadMs(latencyMs: Long, durationMs: Int, speed: Float): Long =
-    (latencyMs + 750L).coerceIn(2_000L, 6_000L).coerceAtMost((durationMs * .55f / speed).toLong())
+/**
+ * Give the next request at least ten seconds when possible. Estimate extra time for
+ * a longer next block, especially after the deliberately short first request.
+ * A brief listen should still cost only one request. Use the playback position as
+ * a backstop for streams whose duration is unknown or overestimated.
+ */
+internal fun shouldPrefetch(
+    elapsedMs: Int, durationMs: Int, speed: Float,
+    latencyMs: Long, measuredChars: Int, nextChars: Int
+): Boolean {
+    if (elapsedMs <= 0) return false
+    val played = elapsedMs / speed
+    if (durationMs <= 0) return played >= 2_000f
+    val total = durationMs / speed
+    if (played < minOf(2_000f, total * .2f)) return false
+    val remaining = (durationMs - elapsedMs) / speed
+    val sizeFactor = (nextChars.toFloat() / measuredChars.coerceAtLeast(1)).coerceIn(1f, 3f)
+    val estimate = latencyMs * sizeFactor * 1.35f + 1_500f
+    return remaining <= maxOf(10_000f, estimate) || played >= 8_000f
+}

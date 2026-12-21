@@ -122,7 +122,9 @@ For online speech, choose **Voice engine**, tap **API key**, save the provider�
 
 Each provider remembers its own settings. [Jarvis](11-jarvis-voice-assistant.md) and Read aloud have separate choices. When both use the same provider and server, the API key dialog can copy the other profile’s key. Later edits and deletions affect only the profile you change.
 
-**Long replies.** Online playback starts with at most 160 characters. Later blocks can contain up to 420 characters and group short paragraphs. The reader highlights a block and measures progress from the audio. Near the end of a block it can request the next one. Pause keeps your place and prevents new requests. Stop cancels outstanding work and clears the in-memory audio. The service may still bill requests it already received. Jumping to an older block can require a new request. Speed changes are local.
+**Long replies.** Online playback starts with at most 160 characters. Later blocks can contain up to 420 characters and group short paragraphs. The reader highlights the current block and fetches one block ahead. Timing depends on the audio left at your playback speed, the length of the next block and how quickly the service responded. For a 30-second block at normal speed, the next request usually starts about eight seconds in. Pause keeps your place and prevents new requests. Speed changes are local.
+
+**Replay.** Tap any block you’ve heard to play it again without another API call. When the reply finishes, Play starts again from the beginning. Back and the down arrow return to the mini-player and keep your audio. Short replies stay in memory. Longer ones also use temporary private storage. Stop, closing the last chat window, playing a different message or switching chats clears the session and cancels pending requests. The service may still bill requests it already received.
 
 ### Custom voice API
 

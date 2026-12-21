@@ -56,7 +56,9 @@ data class ReadAloudState(
     val segmentIndex: Int = 0,
     val segmentCount: Int = 0,
     val segments: List<SpeechSegment> = emptyList(),
-    val online: Boolean = false
+    val online: Boolean = false,
+    /** Online playback reached the end. Leave the reader open for replay until Stop. */
+    val isFinished: Boolean = false
 ) {
     val isActive: Boolean get() = targetId != null && (isPlaying || isPaused || isLoading)
     val isSelection: Boolean get() = targetId == ChatReadAloud.SELECTION_TARGET_ID
@@ -89,6 +91,16 @@ object ChatReadAloud {
 
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
+    private var chatHosts = 0
+
+    /** Main and floating chat share one player. Compose attaches and releases hosts on Main. */
+    internal fun attachHost(): () -> Unit {
+        chatHosts++
+        return {
+            chatHosts--
+            if (chatHosts == 0 && _state.value.isActive) stop()
+        }
+    }
 
     private enum class EngineState { IDLE, INITIALIZING, READY }
 
@@ -182,6 +194,10 @@ object ChatReadAloud {
     /** Resumes paused playback from the saved position at the current speed. */
     fun resume(context: Context) {
         ensurePrefs(context)
+        if (_state.value.isFinished) {
+            seekTo(context, 0)
+            return
+        }
         val token: Long
         synchronized(lock) {
             val cur = _state.value
@@ -189,7 +205,7 @@ object ChatReadAloud {
             if (online == null) activeToken++
             token = activeToken
             retriedDeadEngine = false
-            val ready = online == null && engineState == EngineState.READY && tts != null
+            val ready = online?.isReady(currentSegmentIndex) ?: (engineState == EngineState.READY && tts != null)
             _state.value = cur.copy(
                 isPlaying = ready,
                 isPaused = false,
@@ -253,14 +269,16 @@ object ChatReadAloud {
                 tokenToSpeak = if (online != null) activeToken else null
                 engineToStop = tts
                 _state.value = cur.copy(
+                    isFinished = false,
                     preview = text,
                     segmentIndex = targetIdx
                 )
             } else {
                 tokenToSpeak = activeToken
                 engineToStop = null
-                val ready = online == null && engineState == EngineState.READY && tts != null
+                val ready = online?.isReady(targetIdx) ?: (engineState == EngineState.READY && tts != null)
                 _state.value = cur.copy(
+                    isFinished = false,
                     isPlaying = ready,
                     isPaused = false,
                     isLoading = !ready,
@@ -348,6 +366,7 @@ object ChatReadAloud {
             val profile = profiles.current.value
             val sentences = segmentText(cleaned)
             val parts = if (profile.online) onlineBlocks(sentences) else sentences
+            val cacheDir = if (profile.online) app.cacheDir else null
             var empty = false
             val proceed = synchronized(lock) {
                 if (token != activeToken) return@synchronized false
@@ -356,7 +375,7 @@ object ChatReadAloud {
                     empty = true
                     return@synchronized false
                 }
-                if (profile.online) online = OnlineReader(profiles, profile, parts, _state.value.speed)
+                if (profile.online) online = OnlineReader(profiles, profile, parts, _state.value.speed, cacheDir)
                 else deviceProfile = profile
                 segments = parts
                 currentSegmentIndex = 0
@@ -411,7 +430,17 @@ object ChatReadAloud {
         }, finished = { failure ->
             synchronized(lock) {
                 if (token == activeToken) {
-                    finishPlaybackLocked()
+                    // Only Stop or a different target ends the session. Replaying
+                    // after completion or a failed later request reuses earlier clips.
+                    if (failure != null && !reader.hasAudio()) {
+                        finishPlaybackLocked()
+                    } else {
+                        _state.value = _state.value.copy(isPlaying = false, isLoading = false,
+                            isPaused = true, isFinished = failure == null)
+                        if (failure == null) {
+                            _progress.value = ReadAloudProgress(currentSegmentIndex, audioFraction = 1f)
+                        }
+                    }
                     abandonAudioFocus()
                     if (failure != null) appContext?.let { showToast(it, failure.speechMessage()) }
                 }

@@ -92,6 +92,7 @@ internal fun ReadAloudToggle(state: ReadAloudState, diameter: Dp) {
     val label = when {
         state.isLoading -> L.common.stop
         state.isPlaying -> L.common.pause
+        state.isFinished -> L.speech.playAgain
         else -> L.components.readAloud.resume
     }
     Box(
@@ -158,7 +159,11 @@ internal fun ReadAloudState.positionLabel(): String {
     val count = segments.size
     if (count == 0) return L.common.loading
     val position = "${segmentIndex.coerceIn(0, count - 1) + 1} / $count"
-    return if (isPaused) "${L.common.paused} · $position" else position
+    return when {
+        isFinished -> "${L.speech.finished} · $position"
+        isPaused -> "${L.common.paused} · $position"
+        else -> position
+    }
 }
 
 /** Device progress uses sentence and word offsets. Online progress uses the audio position within a block. */

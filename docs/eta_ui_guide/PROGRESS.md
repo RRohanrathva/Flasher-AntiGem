@@ -16,7 +16,7 @@
 | [3 · Chat frame and header](03-chat-frame.md) | Complete | User approved proceeding to Phase 4 |
 | [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. [Tool image grouping](#2026-12-21--tool-image-grouping) passed unit tests. Phone review and longer cases pending |
 | [5 · Composer and footer](05-composer.md) | Awaiting retest | User reported the reinstall working. Slow loading unconfirmed |
-| [Reading voices](#2026-12-21--reading-voices) | Independent chat and Jarvis profiles, account voices and block playback | Debug compilation and 18 targeted tests passed. Phone review pending |
+| [Reading voices](#2026-12-21--reading-voices) | Independent chat and Jarvis profiles, account voices and [online replay](#2026-12-21--online-replay) | 25 targeted tests passed. Back and playback need phone review |
 | [Live chat recovery](#2026-12-21--live-chat-recovery) | Debug compilation and targeted regression tests passed | Phone and peak memory review pending |
 | [6 · Sidebar](06-sidebar.md) | Awaiting retest | Settings preparation, fade and paired slide uncompiled |
 | [7 · Verification](07-verification.md) | Awaiting retest | User reported the previous update working. Remaining device and automation cases open |
@@ -35,6 +35,14 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-21 · Online replay
+
+The phone trial found a wait after a long paragraph and another loading indicator when returning to earlier audio. Compared the download and playback queues in Mangi-11’s pinned Eta [SpeechPlaybackController.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/agent/voice/tts/SpeechPlaybackController.kt) and the reply action in [SpeechControls.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/SpeechControls.kt#L838) (GPLv3). AntiGem keeps one block ahead and uses elapsed playback when duration is unavailable. Ready audio skips the loading state. Online reading stays open at the end for replay, with all successful blocks available until Stop or a replacement session. Audio beyond 8 MiB uses an unlinked private temporary file.
+
+On December 21 all 25 targeted debug unit tests passed without skips. They covered early prefetch, missing durations, shared downloads, replay, Stop while paused or fetching, invalidating memory and temporary file handles, provider requests and reply controls. Stop immediately releases the cache. Following [Eta’s playback host](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/SpeechControls.kt#L802-L820), closing the last chat host also ends the session. AntiGem shares one player across the main and floating windows.
+
+The reader Back handler was restored after the test build compiled the app. Back dismisses an open speed menu first, then collapses the reader like the down arrow. Both playback and replay data survive collapse. This UI path still needs a phone check along with a slow provider, jumping back several blocks, Play after completion and Stop.
 
 ### 2026-12-21 · Reading voices
 

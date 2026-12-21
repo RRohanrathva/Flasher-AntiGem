@@ -11,7 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
-/** Keep spoken chat out of storage, including on process death. */
+/** Give the player a single clip without creating a named audio file. */
 private class MemoryAudio(private val bytes: ByteArray) : MediaDataSource() {
     override fun getSize() = bytes.size.toLong()
     override fun close() = Unit
