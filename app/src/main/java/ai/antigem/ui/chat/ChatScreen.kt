@@ -2388,11 +2388,12 @@ fun ChatScreen(
             )
         }
 
-        val pendingQuestion = remember(messages, isClaudeChat, isOpenCodeChat, isCodexChat) {
-            ai.antigem.ui.agents.findPendingQuestion(
-                currentConv?.agent ?: ai.antigem.domain.model.AgentKind.AGY,
-                messages
-            )
+        val asyncQuestion = if (isCodexChat && !isReadOnlyChat) {
+            viewModel.codexBackend.asyncQuestion.collectAsState().value?.takeIf { it.threadId == currentConv?.id }
+        } else null
+        val pendingQuestion = remember(messages, currentConv?.agent, asyncQuestion) {
+            ai.antigem.ui.agents.findPendingQuestion(currentConv?.agent ?: AgentKind.AGY, messages)
+                ?: asyncQuestion?.let { ai.antigem.ui.agents.PendingQuestion(AgentKind.CODEX, it.call, it.turnId) }
         }
         if (talkBackOn) {
             ChatTalkBackAnnouncer(

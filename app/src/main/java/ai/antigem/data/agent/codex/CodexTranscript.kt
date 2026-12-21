@@ -94,6 +94,46 @@ class CodexTranscript(
     /** A question Codex asked (`item/tool/requestUserInput`), answered in the chat's question card. */
     class Question(val key: String, val turnId: String?, val questions: List<JsonObject>)
 
+    /** Async questions are messages. Keep their text in history and let the turn continue while the panel is open. */
+    data class AsyncQuestion(val threadId: String, val turnId: String, val itemIds: List<String>, val call: ToolCall)
+
+    /** Only offer questions since the last user input. A later assistant message can be more work on the same task. */
+    internal fun asyncQuestion(dismissed: Set<String>): AsyncQuestion? {
+        val turn = turns.values.lastOrNull() ?: return null
+        if (turn.status != "inProgress" && turn.status != "completed") return null
+        val questions = mutableListOf<ChoiceQuestion>()
+        val ids = mutableListOf<String>()
+        for (item in turn.items.values) {
+            if (item.type == "userMessage") {
+                questions.clear()
+                ids.clear()
+                continue
+            }
+            if (item.type != "agentMessage" || item.json.str("delivery") != "async") continue
+            val entries = item.json.a("questions") ?: continue
+            val key = "${threadId}:${turn.id}:${item.id}"
+            if (key in dismissed) continue
+            val before = questions.size
+            entries.forEachIndexed { index, entry ->
+                val q = entry.obj() ?: return@forEachIndexed
+                val title = q.str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachIndexed
+                val options = q.a("options").orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                }.distinct().map { ChoiceOption(id = it, label = it) }
+                questions.add(ChoiceQuestion(id = "${item.id}:$index", prompt = title, options = options))
+            }
+            if (questions.size > before) ids.add(key)
+        }
+        if (questions.isEmpty()) return null
+        val title = L.agent.codexTranscript.codexHasAQuestion
+        val call = ToolCall(
+            id = "codex_async_${ids.first()}", name = "question", toolType = ToolType.ASK_CHOICE,
+            command = title, status = "AWAITING_CHOICE", interactionType = ASYNC_QUESTION,
+            questionnaire = ChoiceQuestionnaire(title = title, questions = questions, allowCustomNote = false)
+        )
+        return AsyncQuestion(threadId, turn.id, ids, call)
+    }
+
     private val turns = LinkedHashMap<String, Turn>()
     private val localPrompts = LinkedHashMap<String, LocalPrompt>()
     private val errorCards = mutableListOf<Pair<Long, Pair<String, String>>>()
@@ -794,6 +834,7 @@ class CodexTranscript(
     }
 
     companion object {
+        internal const val ASYNC_QUESTION = "codex_async"
         private const val MAX_OUTPUT = 200_000
         private const val PLAN_TYPE = "__plan"
         private val USAGE_KEYS = listOf("totalTokens", "inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens")
