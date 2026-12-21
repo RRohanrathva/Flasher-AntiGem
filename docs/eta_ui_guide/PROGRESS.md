@@ -36,6 +36,12 @@
 
 ## Phase log
 
+### 2026-12-21 · Phase 5 · Agent settings from chat
+
+Compared the anchored effort menu in the local checkout of [Mangi-11’s Eta AgentChatInputBar.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatInputBar.kt#L784-L816) (GPLv3). AntiGem keeps its sliders menu and dismisses it on selection. The final Settings row in `AgentControlMenu.kt` uses the same agent destinations as Settings → Agents. Antigravity cloud chats keep the shortcut even when no other controls apply. On-device keeps its quick adjustment sheet under Chat settings.
+
+Source only. Compilation and phone review pending. Check all six destinations, Back to the same draft in both windows, and the separate On-device Chat settings sheet.
+
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
 
 ### 2026-12-21 · Process count theme and placement

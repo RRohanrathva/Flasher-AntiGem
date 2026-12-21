@@ -1,7 +1,19 @@
 package ai.antigem.ui.settings
 
 import ai.antigem.BuildConfig
+import ai.antigem.domain.model.AgentKind
 import ai.antigem.i18n.L
+
+/** Shared by the Agents directory and the chat controls shortcut. */
+internal val AgentKind.settingsSection: SettingsSection
+    get() = when (this) {
+        AgentKind.AGY -> SettingsSection.ANTIGRAVITY
+        AgentKind.CLAUDE -> SettingsSection.CLAUDE
+        AgentKind.OPENCODE -> SettingsSection.OPENCODE
+        AgentKind.CODEX -> SettingsSection.CODEX
+        AgentKind.DSH -> SettingsSection.DSH
+        AgentKind.LOCAL -> SettingsSection.LOCAL
+    }
 
 /**
  * The Settings pages. A new entry is found by Settings search on its own (title and subtitle). A new ROW on any page is

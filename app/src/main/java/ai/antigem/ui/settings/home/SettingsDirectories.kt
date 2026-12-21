@@ -28,11 +28,9 @@ internal fun SettingsDirectory(
     fun link(id: SettingsSection, icon: ImageVector) = SettingsRowItem(
         icon, accents[id.accentIndex], id.title, id = id.name
     ) { open(SettingsRoute.of(id)) }
-    val agents = listOf(
-        ANTIGRAVITY to AgentKind.AGY, CLAUDE to AgentKind.CLAUDE, OPENCODE to AgentKind.OPENCODE,
-        CODEX to AgentKind.CODEX, DSH to AgentKind.DSH, LOCAL to AgentKind.LOCAL
-    ).filter { access.allows(it.first) }
-    fun agentLinks() = agents.map { (id, kind) ->
+    fun agentLinks() = AgentKind.entries.mapNotNull { kind ->
+        val id = kind.settingsSection
+        if (!access.allows(id)) return@mapNotNull null
         SettingsRowItem({ AgentLogo(kind, it) }, id.title, id = id.name) { open(SettingsRoute.of(id)) }
     }
     val groups: List<Pair<String?, List<SettingsRowItem>>> = when (section) {
