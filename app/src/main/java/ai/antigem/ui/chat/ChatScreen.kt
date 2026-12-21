@@ -2001,16 +2001,13 @@ fun ChatScreen(
             val customCommands = ai.antigem.data.remote.CustomSlashCommands.commands.toList()
             val installedPlugins = ai.antigem.ui.browser.BrowserExtensionManager.instance.extensions.toList()
             val slashSuggestions = remember(scopeKey, slashQuery, effectiveSlashCommands, isSlashActive, slash?.nothingBefore, customCommands, installedPlugins) {
-                if (!isSlashActive) emptyList()
-                else if (slashQuery.startsWith("plu:", ignoreCase = true)) ai.antigem.data.remote.PromptExpansion.pluginSuggestions(slashQuery.substring(4))
-                else {
-                    (ai.antigem.data.remote.PromptExpansion.baseSlashItems(slash?.nothingBefore == true) + effectiveSlashCommands).filter { item ->
-                        slashQuery.isBlank() ||
-                        item.name.contains(slashQuery, ignoreCase = true) ||
-                        item.command.removePrefix("/").contains(slashQuery, ignoreCase = true) ||
-                        item.description.contains(slashQuery, ignoreCase = true)
-                    }
+                if (!isSlashActive) return@remember emptyList()
+                val candidates = if (slashQuery.startsWith("plu:", ignoreCase = true)) {
+                    ai.antigem.data.remote.PromptExpansion.pluginSuggestions(slashQuery.substring(4))
+                } else {
+                    ai.antigem.data.remote.PromptExpansion.baseSlashItems(slash?.nothingBefore == true) + effectiveSlashCommands
                 }
+                slashMatches(candidates, slashQuery)
             }
 
             // a Claude command that needs no argument runs on tap (when nothing else is typed and no turn runs);

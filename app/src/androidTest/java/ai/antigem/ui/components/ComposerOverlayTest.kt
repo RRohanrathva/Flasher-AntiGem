@@ -11,6 +11,7 @@ import ai.antigem.ui.chat.ChatFeedItem
 import ai.antigem.ui.chat.ChatFrame
 import ai.antigem.ui.chat.PromptNavigator
 import ai.antigem.ui.chat.SlashCommandOverlay
+import ai.antigem.ui.chat.slashMatches
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -33,6 +34,29 @@ import org.junit.Test
 
 class ComposerOverlayTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun exactSkillAppearsAboveDescriptionMatchesEvenWhenItLoadsLate() {
+        val commands = List(12) { SlashCommandItem("cmd$it", "/cmd$it", "Use AntiGem", "command") }
+        val skill = SlashCommandItem("antigem", "/antigem", "Ask about the app")
+        var items by mutableStateOf(commands)
+        var picked: SlashCommandItem? = null
+        compose.setContent {
+            MaterialTheme {
+                ChatWindow(true, false, "slash-search", AgentKind.CODEX) {
+                    Box(Modifier.height(240.dp)) {
+                        SlashCommandOverlay(
+                            items = slashMatches(items, "antigem"), query = "antigem",
+                            runsOnTap = { false }, onPick = { picked = it }, onDismiss = {}
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("/cmd0").assertIsDisplayed()
+        compose.runOnIdle { items = commands + skill }
+        compose.onNodeWithText("/antigem").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(skill, picked) }
+    }
 
     @Test fun slashCoversNewChatPickerAndKeepsTheSameInputEdge() {
         var fresh by mutableStateOf(false)

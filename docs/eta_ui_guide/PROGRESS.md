@@ -36,6 +36,12 @@
 
 ## Phase log
 
+### 2026-12-21 · Phase 5 · Slash search
+
+Compared the pinned Eta [model picker](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/AgentModelPicker.kt#L654-L684) and [provider filtering](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/model/AgentModelPickerUiState.kt#L168-L178) (GPLv3). AntiGem keeps grouped browsing for `/` and the plugin browser. Typed searches rank skills and commands together, with exact names first. The popup returns to the top when a late agent response changes the leading match.
+
+Added ranking cases in `ComposerCommandsTest` and a delayed skill selection case in `ComposerOverlayTest`. Compilation, tests and phone review pending.
+
 ### 2026-12-21 · Inline chat wallpaper gallery
 
 Settings → Appearance → Chat wallpaper shows Preview and Fade above the background choices and all 18 selectable scenes. The gallery adapts the labeled, selectable theme samples in Mangi-11’s [Eta AppearanceSettingsScreen.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/AppearanceSettingsScreen.kt#L388-L451) (GPLv3) to one lazy list with one to three columns, individual Settings search targets and a checkmark. None remains the default. Adjusting Fade with None selected presets the built-in scenes without enabling one.
