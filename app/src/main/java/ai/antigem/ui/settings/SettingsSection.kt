@@ -51,6 +51,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     DATA_RECOVERY({ L.settings.home.data }, { L.settings.home.dataHint }),
     ABOUT_HELP({ L.settings.home.about }, { L.settings.home.aboutHint }),
     AGENT_SELECTION({ L.settings.home.selection }, { L.settings.home.selectionHint }),
+    CHAT_WALLPAPER({ L.settings.chatWallpaper.title }, { L.settings.chatWallpaper.hint }),
     GLASS_MOTION({ L.settings.alpha.glass }, { L.settings.alpha.glassHint }),
     THEMES({ L.settings.eta.colors }, { L.settings.dialog.lightAndDarkModeAndThe }),
     CUSTOM_FONTS({ L.settings.fonts.title }, { L.settings.fonts.hint }),
@@ -263,7 +264,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         TEAMS_HISTORY, TEAMS_FRESH, TEAMS_NOTIFICATIONS, TEAMS_BUDGET, TEAMS_KNOWLEDGE -> TEAMS
         TEAMS_RULE -> TEAMS_FRESH
         TEAMS_CARRY -> TEAMS_RULE
-        GLASS_MOTION, THEMES, TEXT_SIZE, CUSTOM_FONTS, PETS -> APPEARANCE
+        GLASS_MOTION, CHAT_WALLPAPER, THEMES, TEXT_SIZE, CUSTOM_FONTS, PETS -> APPEARANCE
         READ_ALOUD, MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP -> CHAT_NAVIGATION
         PILL_HANDLE, PILL_PAGES, PILL_OVERVIEW, PILL_POSITION -> FLOATING_PILLS
         LANGUAGE_STORE, LANGUAGE_CREATE -> LANGUAGE

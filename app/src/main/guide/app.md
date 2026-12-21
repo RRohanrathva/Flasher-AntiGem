@@ -4,6 +4,10 @@
 Open the sidebar from chat to see conversation history. The gear opens Settings. Use search there to find a page or jump to a particular control. Search follows the app language. The reference uses English. A result may point to a prerequisite when a feature is off.
 Use the navigation pills or page overview to switch between chat and tools. Back follows the pages you actually visited. In a floating chat, a shortcut opens in that window.
 
+## Chat wallpaper
+Open Settings → Appearance → Chat wallpaper. Tap Background to choose a scene, Follow light and dark mode, or None for a plain chat. The automatic choice uses Mountain Mist in light mode and Nebula in dark mode.
+Use Choose picture to pick a photo. AntiGem keeps a local copy that you can select again under Background → My picture. Adjust Fade to make the text easier to read. Soften the picture blurs the whole photo. For blur behind the chat controls, use Settings → Appearance → Glass & motion → Glass effects on a supported device.
+
 ## New chat, agent and project
 Start a new chat with the new conversation button or the sidebar. Choose the agent before sending the first message. A conversation keeps its agent. To enable a missing one, open Settings → Agents → Manage agents. The agent picker layout is under Settings → Chat & navigation → Agent picker.
 Choose the project from the header before starting. In an existing chat the project row can show status instead. Changing a folder in the editor does not move a running conversation. Check the project and execution host before suggesting file paths.

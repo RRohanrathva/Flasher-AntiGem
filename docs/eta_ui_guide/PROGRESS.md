@@ -36,13 +36,25 @@
 
 ## Phase log
 
+### 2026-12-21 · Chat wallpaper
+
+Android chat now supports the 18 drawings from AntiGem’s `standalone` merge base `a8045999`. The drawings and photo decoder survived the Phase 1 migration. Only chat uses the new selection. The gallery keeps each scene’s sky color while Eta supplies the controls and text. New selections default to Mountain Mist in light mode and Nebula in dark mode. A previous explicit None stays plain. Legacy personal photos stay hidden until picked again.
+
+Compared the local [Mangi-11/Eta source at 0fbbd4b](https://github.com/Mangi-11/Eta/tree/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui) (GPLv3) in `AgentAppShell`, `TopBarBackdrop`, `AgentModelPicker`, `GlassBackdrop`, `AgentChatBody`, `AgentChatInputBar` and `SettingsScreen`. AntiGem draws the wallpaper inside the captured page, behind the scrolling content and before the header and composer sample it. The footer gradient, project and agent controls and taller editor keep their layout. Settings → Appearance → Chat wallpaper has a separate preview and the system photo picker.
+
+Source changes only. Compilation and phone review pending.
+
+1. Open empty, populated, floating and team chats. Scroll behind the header and composer, toggle glass, open the keyboard and rotate. Check the sidebar, terminal and other pages stay plain.
+2. Switch light and dark mode on automatic, then pin a scene and repeat. Check Fade, None, large text, Settings search and Back.
+3. Cancel a photo pick, choose and replace a photo, toggle Soften the picture, switch to a scene and return to My picture. Reopen after a cold launch. Check an unreadable replacement leaves the previous photo in place.
+
 ### 2026-12-21 · Phase 5 · AntiGem guide in chat
 
 The Android slash picker now offers `/antigem` at the start of a message. It uses the existing skill row and leaves the composer open for a question. This extends AntiGem's command list around the composer from [Mangi-11’s Eta AgentChatInputBar.kt at 0fbbd4b](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatInputBar.kt) (GPLv3). The layout and motion are unchanged.
 
 `generateSettingsIndex` packages the guide, reference paths, tagged rows and common workflows. On send, the app copies public documentation through the active IDE bridge and includes a hidden path in the prompt. Cloud and On-device use excerpts. A pre-existing custom command named `antigem` retains priority.
 
-Added unit and packaged asset test cases. No builds or tests run. Phone review pending for a new draft, a queued question, cancellation with attachments, follow-ups, remote paths, cloud and offline answers.
+The app caches the bundled documentation and each host's verified guide path in memory until process exit. On 2026-12-21 the first test run stopped at missing generated wallpaper strings. The retry regenerated the strings and compiled successfully. All 8 `AntiGemGuideTest` and 7 `PromptExpansionTest` cases passed, including concurrent cache access and retries after cancellation. The packaged asset test and phone review remain pending for a new draft, a queued question, cancellation with attachments, follow-ups, remote paths, cloud and offline answers.
 
 ### 2026-12-21 · Phase 5 · Model dropdown size and alignment
 

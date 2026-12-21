@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -29,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.async
 import kotlin.math.PI
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 /** The drawn wallpaper of the theme [id], or null when it has none. */
@@ -78,60 +78,63 @@ fun chatPartBackground(): Color = MaterialTheme.colorScheme.surface
 @Composable
 fun Modifier.themeWallpaper(): Modifier = background(MaterialTheme.colorScheme.surface)
 
-@Composable
-fun Modifier.themeWallpaperPreview(): Modifier = background(MaterialTheme.colorScheme.surface)
-
 fun Modifier.terminalWallpaper(base: Color): Modifier = background(base)
 
-/**
- * The wallpaper on [base] (null: nothing to draw): the user's picture (Mode.PICTURE), else the theme's own picture (a
- * custom theme's) or drawn art; a picture is faded for [text] at [contrast], the art covered by [artFade] of [base].
- * [screenSized]: drawn at the screen's size from the element's top left (it never resizes with the element: the
- * keyboard covers it like a window instead of squeezing it), else at the element's own size.
- *
- * Kept as one finished picture on the GPU (an offscreen layer): each frame in front of it (a scrolling, streaming chat,
- * a busy terminal) costs a single image copy, however many stars or waves the art has. Drawn again only when its size,
- * the theme or the picture changes.
- */
+/** Keep the art's own sky color. Only the fade and text use the chat palette. */
 @Composable
-private fun wallpaper(base: Color, text: Color, artFade: Float, pictureBoost: Float, contrast: Float, screenSized: Boolean): Modifier? {
-    val theme = ThemeManager.current
-    val mode = ChatWallpaper.mode
-    if (mode == ChatWallpaper.Mode.NONE) return null
-    val user = ChatWallpaper.userImage
-    val own = ChatWallpaper.themeImageOf(theme)
-    val picture: WallpaperImage? = if (mode == ChatWallpaper.Mode.PICTURE && user != null) user else own
-    val image = picture?.let { if (ChatWallpaper.soften || it.sharp == null) it.soft else it.sharp }
-    val chosenFade = if (picture != null && picture === user) ChatWallpaper.fade else (theme.wallpaperFade ?: 0.5f)
-    val fade = if (picture != null) min(0.95f, max(chosenFade + pictureBoost, ChatWallpaper.minFade(picture, base, text, contrast))) else artFade
-    val art = if (picture == null) artFor(theme) else null
-    if (image == null && art == null) return null
-    // the screen's size: the same with the keyboard open or closed
-    val config = androidx.compose.ui.platform.LocalConfiguration.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val screen = if (!screenSized) null else with(density) {
-        IntSize(config.screenWidthDp.dp.roundToPx(), config.screenHeightDp.dp.roundToPx())
+internal fun chatWallpaperMinimumFade(): Float {
+    val scheme = LocalChatScheme.current
+    return when (ChatWallpaper.selection) {
+        ChatWallpaper.NONE -> 0f
+        ChatWallpaper.PICTURE -> ChatWallpaper.minFade(scheme.material.surface, scheme.material.onSurface)
+        else -> if (ChatWallpaper.scene(scheme.theme.dark)?.dark == scheme.theme.dark) 0f else .65f
     }
-    return remember(theme.id, theme.wallpaper, mode, image, fade, base, screen) {
+}
+
+/** The list and blank state record this before their content, so glass samples both.
+ * Record the scene once at window height. The keyboard crops it without moving the horizon.
+ * The Settings sample scales the same drawing into a smaller layer. */
+@Composable
+internal fun Modifier.chatWallpaper(previewFade: Float? = null): Modifier {
+    val scheme = LocalChatScheme.current
+    val base = scheme.material.surface
+    val scene = ChatWallpaper.scene(scheme.theme.dark)
+    val picture = if (ChatWallpaper.selection == ChatWallpaper.PICTURE) ChatWallpaper.userImage else null
+    val image = picture?.let { if (ChatWallpaper.soften) it.soft else it.sharp ?: it.soft }
+    if (scene == null && image == null) return if (previewFade != null) background(base) else this
+    val fade = max(chatWallpaperMinimumFade(), previewFade ?: if (image == null) ChatWallpaper.artFade else ChatWallpaper.fade)
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val preview = previewFade != null
+    val drawing = remember(scene, image, window, preview) {
+        val art = scene?.let { artOf(it.id) }
+        val sky = scene?.let { Color(it.colors.getValue("background").toInt()) }
         Modifier.drawWithCache {
+            if (size.width < 1f || size.height < 1f) return@drawWithCache onDrawBehind {}
             val layer = obtainGraphicsLayer()
-            // rendered once into its own buffer and reused while nothing here changes
             layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-            // screen sized: at least as big as the element (never a gap), else the element's own size
-            val recordSize = screen?.let { IntSize(maxOf(it.width, size.width.toInt()), maxOf(it.height, size.height.toInt())) }
-                ?: IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
-            layer.record(size = recordSize) {
-                drawRect(base)
+            val height = if (preview) size.height.toInt() else maxOf(window.height, size.height.toInt())
+            layer.record(size = IntSize(size.width.toInt(), height)) {
                 if (image != null) {
-                    pictureWallpaper(image, base, fade)
-                } else if (art != null) {
-                    art()
-                    if (fade > 0f) drawRect(base.copy(alpha = fade))
+                    pictureWallpaper(image, Color.Transparent, 0f)
+                } else if (art != null && sky != null) {
+                    drawRect(sky)
+                    if (preview && window.width > 0) {
+                        val factor = size.width / window.width
+                        val original = size
+                        scale(factor, factor, pivot = Offset.Zero) {
+                            drawContext.size = Size(window.width.toFloat(), original.height / factor)
+                            art()
+                            drawContext.size = original
+                        }
+                    } else art()
                 }
             }
-            onDrawBehind { drawLayer(layer) }
+            onDrawBehind {
+                clipRect { drawLayer(layer) }
+            }
         }
     }
+    return then(drawing).background(base.copy(alpha = fade))
 }
 
 /**
@@ -375,7 +378,7 @@ private fun DrawScope.pictureWallpaper(image: ImageBitmap, base: Color, fade: Fl
         dstSize = IntSize(size.width.toInt(), size.height.toInt()),
         filterQuality = FilterQuality.High
     )
-    drawRect(base.copy(alpha = fade))
+    if (fade > 0f) drawRect(base.copy(alpha = fade))
 }
 
 /** Starry Night: a faint Milky Way across a navy sky, stars of every size, a few bright ones and a crescent moon. */
