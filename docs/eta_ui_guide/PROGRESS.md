@@ -14,7 +14,7 @@
 | [1 · Appearance and type](01-appearance.md) | Awaiting phone test | Pending, uncompiled |
 | [2 · Glass and interactions](02-glass-and-interactions.md) | Complete | User approved proceeding to Phase 3 |
 | [3 · Chat frame and header](03-chat-frame.md) | Complete | User approved proceeding to Phase 4 |
-| [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. Longer cases pending |
+| [4 · Message rendering](04-messages.md) | Awaiting retest | Reply details, reader and work controls exercised on API 36. [Tool image grouping](#2026-12-21--tool-image-grouping) passed unit tests. Phone review and longer cases pending |
 | [5 · Composer and footer](05-composer.md) | Awaiting retest | User reported the reinstall working. Slow loading unconfirmed |
 | [Live chat recovery](#2026-12-21--live-chat-recovery) | Debug compilation and targeted regression tests passed | Phone and peak memory review pending |
 | [6 · Sidebar](06-sidebar.md) | Awaiting retest | Settings preparation, fade and paired slide uncompiled |
@@ -34,6 +34,12 @@
 ## Phase log
 
 Append a dated entry for each phase and retest. Keep earlier results. Update the table and next action whenever work pauses or the status changes.
+
+### 2026-12-21 · Tool image grouping
+
+For [#415](https://github.com/antigem/antigem/issues/415), compared the work grouping rule in Mangi-11’s [Eta AgentChatBody.kt](https://github.com/Mangi-11/Eta/blob/0fbbd4b0b1a3559815bbc3f2cb830db529775e95/app/src/main/kotlin/io/github/mangi/eta/ui/components/chat/AgentChatBody.kt#L1074-L1077) (GPLv3). AntiGem now folds tool attachments with the surrounding work while keeping generated images, direct image outputs, decisions and notices visible. This applies to every agent using the Android chat feed.
+
+Android debug compilation succeeded on December 21. All three `StepGroupsTest` cases passed with no skips. Phone review remains pending. With Fold after set to 2, check that alternating thoughts and screenshots collapse into one pill and that opening the pill and tool card reveals the screenshot.
 
 ### 2026-12-21 · Live chat recovery
 
