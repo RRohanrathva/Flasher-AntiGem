@@ -3,15 +3,12 @@ package ai.antigem.flasher
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.OpenableColumns
-import ai.antigem.data.local.LocalCommandResult
 import ai.antigem.data.local.LocalEnvironmentManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +47,25 @@ object FlasherEngine {
     private val cancelFlag = AtomicBoolean(false)
     private var activeJob: Job? = null
 
+    private val PROTECTED_PACKAGES = setOf(
+        "android", "com.android.systemui", "com.android.settings", "com.android.phone",
+        "com.android.providers.settings", "com.android.shell", "com.miui.home"
+    )
+
+    val presetBloatList = listOf(
+        BloatPackage("com.miui.analytics", "MIUI Analytics", "Xiaomi", "Telemetry"),
+        BloatPackage("com.miui.msa.global", "MSA (System Ads)", "Xiaomi", "Ads"),
+        BloatPackage("com.xiaomi.mipicks", "GetApps", "Xiaomi", "Store"),
+        BloatPackage("com.miui.daemon", "MIUI Daemon", "Xiaomi", "Telemetry"),
+        BloatPackage("com.xiaomi.joyose", "Joyose", "Xiaomi", "Tracker"),
+        BloatPackage("com.facebook.services", "Meta Services", "Global", "Bloat"),
+        BloatPackage("com.facebook.system", "Meta App Installer", "Global", "Bloat"),
+        BloatPackage("com.google.android.apps.tachyon", "Google Meet / Duo", "Google", "App"),
+        BloatPackage("com.google.android.videos", "Google TV", "Google", "App"),
+        BloatPackage("com.heytap.market", "App Market", "Oplus", "Store"),
+        BloatPackage("com.samsung.android.bixby.agent", "Bixby Voice", "Samsung", "Assistant")
+    )
+
     data class UiState(
         val device: UsbDeviceSnapshot = UsbDeviceSnapshot(),
         val aospStage: AospStage = AospStage.IDLE,
@@ -60,124 +76,35 @@ object FlasherEngine {
         val recoveryLocalPath: String = "",
         val isRunning: Boolean = false,
         val runningTitle: String = "",
-        val liveLog: List<String> = listOf("[${now()}] Flasher Studio ready inside AntiGem v2.0.9."),
+        val liveLog: List<String> = listOf("[${now()}] Flasher ready. Connect phone via USB-OTG or instruct AI above."),
         val lastResult: CommandRunResult? = null,
         val toolInstalledMap: Map<String, Boolean> = emptyMap(),
         val toolBusyId: String? = null,
-        val aiMonitorText: String = "AI Live Monitor ready. Every command shows exact stdout/stderr, exit code, and SUCCESS / FAILED."
+        val aiMonitorText: String = "AI Ready — tell me exact steps (e.g. 'only flash recovery, do not reboot').",
+        val plannedAction: AiPlannedAction? = null,
+        val bloatList: List<BloatPackage> = presetBloatList,
+        val githubPreview: GitHubRepoPreview? = null,
+        val importedTools: List<GitHubRepoPreview> = emptyList()
     )
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     val coreTools = listOf(
-        ToolPack(
-            id = "gh",
-            name = "GitHub CLI (gh)",
-            isBrand = false,
-            description = "Sign in to GitHub, list repos, download ROM releases & check status.",
-            installCmd = "apt-get update && pkg install -y gh",
-            verifyCmd = "command -v gh",
-            uninstallCmd = "pkg uninstall -y gh",
-            badge = "GITHUB"
-        ),
-        ToolPack(
-            id = "adb_fastboot",
-            name = "ADB & Fastboot (termux-adb / android-tools)",
-            isBrand = false,
-            description = "Real adb sideload + fastboot commands inside AntiGem's terminal.",
-            installCmd = "pkg install -y android-tools libusb",
-            verifyCmd = "command -v adb && command -v fastboot",
-            uninstallCmd = "pkg uninstall -y android-tools",
-            badge = "ESSENTIAL"
-        ),
-        ToolPack(
-            id = "archive",
-            name = "Archive Pack (7z / unrar / tar / unzip)",
-            isBrand = false,
-            description = "Extract .zip, .tgz, .tar.gz, .7z, .rar ROM archives.",
-            installCmd = "pkg install -y p7zip unrar unzip tar pv sed",
-            verifyCmd = "command -v 7z && command -v tar",
-            uninstallCmd = "pkg uninstall -y p7zip unrar"
-        ),
-        ToolPack(
-            id = "python",
-            name = "Python 3 + pip",
-            isBrand = false,
-            description = "Required for MiTool, payload-dumper, and Python ROM scripts.",
-            installCmd = "pkg install -y python python-pip",
-            verifyCmd = "command -v python3",
-            uninstallCmd = "pkg uninstall -y python"
-        ),
-        ToolPack(
-            id = "payload",
-            name = "Payload Dumper",
-            isBrand = false,
-            description = "Extract boot.img, init_boot.img, vendor_boot.img from payload.bin.",
-            installCmd = "pkg install -y python && pip install -U payload-dumper",
-            verifyCmd = "python3 -c 'import payload_dumper'",
-            uninstallCmd = "pip uninstall -y payload-dumper"
-        )
+        ToolPack("gh", "GitHub CLI (gh)", false, "Sign in to GitHub, clone, fetch releases & view pass/fail.", "apt-get update && pkg install -y gh", "command -v gh", "pkg uninstall -y gh", "GITHUB"),
+        ToolPack("adb_fastboot", "ADB & Fastboot CLI", false, "Optional Termux CLI fallback (Native USB-OTG is built in!).", "pkg install -y android-tools libusb", "command -v adb && command -v fastboot", "pkg uninstall -y android-tools", "OPTIONAL"),
+        ToolPack("archive", "Archive Pack (7z / unrar / tar)", false, "Extract .7z, .rar, .tgz, .zip ROM archives.", "pkg install -y p7zip unrar unzip tar pv sed", "command -v 7z && command -v tar", "pkg uninstall -y p7zip unrar"),
+        ToolPack("python", "Python 3 + pip", false, "Required for MiTool & payload-dumper.", "pkg install -y python python-pip", "command -v python3", "pkg uninstall -y python"),
+        ToolPack("payload", "Payload Dumper", false, "Extract boot.img, init_boot.img, vendor_boot.img from payload.bin.", "pkg install -y python && pip install -U payload-dumper", "python3 -c 'import payload_dumper'", "pip uninstall -y payload-dumper")
     )
 
     val brandPacks = listOf(
-        ToolPack(
-            id = "xiaomi",
-            name = "Xiaomi / Redmi / POCO (MiTool)",
-            isBrand = true,
-            description = "Bootloader unlock (miapply/miunlock), fastboot .tgz flash, Mi Assistant & FCE.",
-            installCmd = "pkg install -y python libusb && pip install -U pymitool",
-            verifyCmd = "command -v mitool || python3 -c 'import mitool'",
-            uninstallCmd = "pip uninstall -y pymitool",
-            badge = "MITOOL"
-        ),
-        ToolPack(
-            id = "pixel",
-            name = "Google Pixel Pack",
-            isBrand = true,
-            description = "Factory image & full OTA sideload helpers (developers.google.com).",
-            installCmd = "echo 'Pixel pack ready (uses adb/fastboot)'",
-            verifyCmd = "true",
-            uninstallCmd = "echo 'Disabled'"
-        ),
-        ToolPack(
-            id = "oplus",
-            name = "OnePlus / OPPO / Realme",
-            isBrand = true,
-            description = "Fastbootd, super dynamic partitions & payload.bin workflow.",
-            installCmd = "pkg install -y python && pip install -U payload-dumper",
-            verifyCmd = "python3 -c 'import payload_dumper'",
-            uninstallCmd = "pip uninstall -y payload-dumper"
-        ),
-        ToolPack(
-            id = "motorola",
-            name = "Motorola Pack",
-            isBrand = true,
-            description = "flashfile.xml parsing and fastboot unlock helper.",
-            installCmd = "echo 'Motorola pack ready'",
-            verifyCmd = "true",
-            uninstallCmd = "echo 'Disabled'"
-        ),
-        ToolPack(
-            id = "nothing",
-            name = "Nothing Pack",
-            isBrand = true,
-            description = "Nothing OS fastboot & payload extraction workflow.",
-            installCmd = "echo 'Nothing pack ready'",
-            verifyCmd = "true",
-            uninstallCmd = "echo 'Disabled'"
-        ),
-        ToolPack(
-            id = "samsung",
-            name = "Samsung (Odin / Download Mode)",
-            isBrand = true,
-            description = "Firmware lookup info only.",
-            installCmd = "echo 'Samsung uses Download Mode (Odin), not fastboot.'",
-            verifyCmd = "true",
-            uninstallCmd = "echo 'Disabled'",
-            badge = "LIMITED",
-            note = "Samsung does not use fastboot; use PC Odin or Linux Heimdall."
-        )
+        ToolPack("xiaomi", "Xiaomi / Redmi / POCO (MiTool)", true, "MiTool (miapply/miunlock) + Stock fastboot .tgz rules.", "pkg install -y python libusb && pip install -U pymitool", "command -v mitool || python3 -c 'import mitool'", "pip uninstall -y pymitool", "MITOOL"),
+        ToolPack("pixel", "Google Pixel Pack", true, "Official factory image & OTA sideload rules.", "echo 'Pixel pack enabled'", "true", "echo 'Disabled'"),
+        ToolPack("oplus", "OnePlus / OPPO / Realme", true, "Fastbootd, super sparse chunking & payload workflow.", "pkg install -y python && pip install -U payload-dumper", "python3 -c 'import payload_dumper'", "pip uninstall -y payload-dumper"),
+        ToolPack("motorola", "Motorola Pack", true, "flashfile.xml parsing & fastboot unlock helper.", "echo 'Motorola pack enabled'", "true", "echo 'Disabled'"),
+        ToolPack("nothing", "Nothing Pack", true, "Nothing OS fastboot & payload workflow.", "echo 'Nothing pack enabled'", "true", "echo 'Disabled'"),
+        ToolPack("samsung", "Samsung (Odin / Download Mode)", true, "Firmware lookup & ADB Debloat only.", "echo 'Samsung uses Download Mode (Odin), not fastboot.'", "true", "echo 'Disabled'", "LIMITED", "Samsung does not use fastboot; use PC Odin or Linux Heimdall for flashing.")
     )
 
     private fun now(): String = timeFmt.format(Date())
@@ -194,79 +121,364 @@ object FlasherEngine {
         cancelFlag.set(true)
         activeJob?.cancel()
         FlasherForegroundService.stop(context)
-        log("⚠ Stop requested by user.")
+        log("⚠ Job stopped by user.")
         _state.update {
             it.copy(
                 isRunning = false,
                 toolBusyId = null,
-                aospStage = if (it.aospStage in setOf(AospStage.FLASHING_RECOVERY, AospStage.REBOOTING_RECOVERY, AospStage.WAITING_SIDELOAD, AospStage.SIDELOADING)) {
-                    AospStage.FAILED
-                } else it.aospStage,
+                aospStage = if (it.aospStage.step in 2..5) AospStage.FAILED else it.aospStage,
                 aospStatusText = "Cancelled by user.",
-                aiMonitorText = "Job stopped cleanly."
+                aiMonitorText = "Stopped cleanly."
             )
         }
     }
 
-    /** Executes a real shell command inside AntiGem's built-in Linux environment with live output & explicit exit code. */
-    fun runTrackedCommand(
-        context: Context,
-        title: String,
-        command: String,
-        timeoutSeconds: Long = 300,
-        onDone: ((CommandRunResult) -> Unit)? = null
-    ) {
-        if (_state.value.isRunning) {
-            log("⚠ Another job is already running. Stop it first.")
+    /**
+     * Parses exact user instruction (English or Gujarati) into customized commands.
+     * Example: "only flash recovery.img, no reboot" -> ONLY fastboot flash recovery!
+     */
+    fun planFromInstruction(instruction: String) {
+        val raw = instruction.trim()
+        if (raw.isEmpty()) return
+        val low = raw.lowercase()
+        val report = _state.value.romReport
+        val recPath = _state.value.recoveryLocalPath
+        val romPath = report.localPath
+        val fileName = report.fileName.ifBlank { File(recPath).name }.ifBlank { "<selected_file>" }
+
+        val noReboot = low.contains("no reboot") || low.contains("dont reboot") || low.contains("don't reboot") ||
+            low.contains("reboot na") || low.contains("reboot nai") || low.contains("na krta") || low.contains("na kar")
+        val wantSlotB = low.contains("slot b") || low.contains("_b")
+        val wantSlotA = low.contains("slot a") || low.contains("_a")
+        val slotSuffix = when { wantSlotB -> "_b"; wantSlotA -> "_a"; else -> "" }
+
+        val wantLock = low.contains("clean & lock") || low.contains("clean and lock") ||
+            (low.contains("lock") && !low.contains("unlock"))
+        val wantSaveData = low.contains("save data") || low.contains("dirty") || low.contains("data save")
+        val wantUnlock = low.contains("unlock")
+        val wantDebloat = low.contains("debloat") || low.contains("bloat")
+        val wantAospAuto = low.contains("aosp") && (low.contains("auto") || low.contains("sideload"))
+
+        val partition = listOf("init_boot", "vendor_boot", "recovery", "boot", "dtbo", "vbmeta", "super")
+            .firstOrNull { low.contains(it) }
+
+        val cmds = mutableListOf<String>()
+        var risk = RiskLevel.MEDIUM
+        val summary: String
+
+        when {
+            wantUnlock -> {
+                risk = RiskLevel.CRITICAL
+                cmds += "fastboot getvar unlocked"
+                cmds += if (low.contains("xiaomi") || low.contains("mi")) "miunlock" else "fastboot flashing unlock"
+                summary = "Bootloader unlock plan (data wipe warning applies)."
+            }
+            wantDebloat -> {
+                risk = RiskLevel.LOW
+                cmds += "adb shell pm list packages -3"
+                summary = "Scan installed packages for safe debloating."
+            }
+            wantAospAuto && romPath.isNotBlank() -> {
+                summary = "Full AOSP Auto Flasher pipeline (prepare -> recovery -> watch sideload -> auto sideload)."
+                cmds += if (recPath.isNotBlank()) "fastboot flash recovery$slotSuffix '$recPath'" else "# No separate recovery.img staged"
+                if (!noReboot) cmds += "fastboot reboot recovery"
+                cmds += "# Auto-watch for 'sideload' -> adb sideload '$romPath'"
+            }
+            partition != null -> {
+                val imgPath = if (partition == "recovery" && recPath.isNotBlank()) recPath else romPath
+                cmds += "fastboot getvar product"
+                cmds += "fastboot flash $partition$slotSuffix '$imgPath'"
+                if (!noReboot && (low.contains("reboot bootloader"))) cmds += "fastboot reboot-bootloader"
+                else if (!noReboot && low.contains("reboot recovery")) cmds += "fastboot reboot recovery"
+                else if (!noReboot && low.contains("reboot")) cmds += "fastboot reboot"
+                risk = if (partition == "super") RiskLevel.CRITICAL else RiskLevel.MEDIUM
+                summary = "Exact instruction: flash $partition$slotSuffix ONLY${if (noReboot) " (NO REBOOT as requested)" else ""}."
+            }
+            low.contains("stock") || low.contains("miui") || low.contains("hyperos") -> {
+                val script = when {
+                    wantLock -> { risk = RiskLevel.CRITICAL; "flash_all_lock.sh" }
+                    wantSaveData -> { risk = RiskLevel.LOW; "flash_all_except_data_storage.sh" }
+                    else -> "flash_all.sh"
+                }
+                cmds += "fastboot getvar product"
+                cmds += "bash $script"
+                if (noReboot) cmds += "# Reboot skipped per your instruction"
+                summary = "Mi Stock ROM ($script)${if (wantLock) " — LOCKS BOOTLOADER!" else " — stays UNLOCKED"}."
+            }
+            low.contains("sideload") && romPath.isNotBlank() -> {
+                cmds += "adb sideload '$romPath'"
+                summary = "Direct ADB sideload of $fileName${if (noReboot) " (no auto reboot)" else ""}."
+            }
+            else -> {
+                cmds += "fastboot getvar product"
+                if (romPath.isNotBlank()) cmds += "# File staged: $fileName — specify partition or mode (e.g. 'only flash recovery, no reboot')"
+                summary = "Parsed '$raw'. Confirm or refine target partition/mode."
+            }
+        }
+
+        val plan = AiPlannedAction(raw, summary, cmds, risk, noReboot)
+        _state.update { it.copy(plannedAction = plan, aiMonitorText = "AI Plan Ready: $summary") }
+        log("🤖 AI Plan: $summary")
+    }
+
+    fun executePlannedAction(context: Context) {
+        val plan = _state.value.plannedAction ?: return
+        _state.update { it.copy(plannedAction = null) }
+        if (plan.commands.any { it.contains("Auto-watch for 'sideload'") }) {
+            startAospAutoFlash(context, _state.value.recoveryLocalPath.isNotBlank())
             return
         }
+        runBatchSmartCommands(context, "AI Custom Plan", plan.commands.filterNot { it.trim().startsWith("#") })
+    }
+
+    fun dismissPlannedAction() = _state.update { it.copy(plannedAction = null) }
+
+    /** Executes multiple commands sequentially using Native USB-OTG first, falling back to Termux shell cleanly. */
+    fun runBatchSmartCommands(context: Context, title: String, commands: List<String>) {
+        if (commands.isEmpty()) return
+        if (_state.value.isRunning) { log("⚠ Another job is already running."); return }
         cancelFlag.set(false)
-        FlasherForegroundService.start(context, title, "Running command...")
+        FlasherForegroundService.start(context, title, "Running ${commands.size} step(s)...")
         activeJob = scope.launch {
-            _state.update {
-                it.copy(
-                    isRunning = true,
-                    runningTitle = title,
-                    aiMonitorText = "Running '$title' — streaming live output..."
-                )
-            }
-            log("$ $command")
-            val result = LocalEnvironmentManager.executeCommand(
-                command = command,
-                context = context,
-                timeoutSeconds = timeoutSeconds,
-                onOutputLine = { line ->
-                    if (line.isNotBlank()) log(line)
+            val started = System.currentTimeMillis()
+            _state.update { it.copy(isRunning = true, runningTitle = title, aiMonitorText = "Executing $title...") }
+            var lastExit = 0
+            val outBuf = StringBuilder()
+            try {
+                for ((idx, cmd) in commands.withIndex()) {
+                    if (cancelFlag.get()) throw IllegalStateException("Cancelled by user")
+                    FlasherForegroundService.update(context, title, cmd, ((idx * 100) / commands.size))
+                    val (exit, out) = executeSingleSmart(context, cmd)
+                    outBuf.appendLine(out)
+                    lastExit = exit
+                    if (exit != 0) throw IllegalStateException("Step failed ($cmd) exit=$exit")
                 }
-            )
-            val runRes = CommandRunResult(
-                title = title,
-                command = command,
-                exitCode = result.exitCode,
-                durationMs = result.durationMs,
-                outputTail = result.output.takeLast(4000),
-                succeeded = result.exitCode == 0
-            )
-            val secs = String.format(Locale.US, "%.1fs", runRes.durationMs / 1000.0)
-            log(if (runRes.succeeded) "✅ SUCCESS: $title (exit 0, $secs)" else "❌ FAILED: $title (exit ${runRes.exitCode}, $secs)")
+                val dur = System.currentTimeMillis() - started
+                val res = CommandRunResult(title, commands.joinToString(" && "), 0, dur, outBuf.toString().takeLast(4000), true)
+                log("✅ SUCCESS: $title (${dur / 1000.0}s)")
+                _state.update { it.copy(isRunning = false, runningTitle = "", lastResult = res, aiMonitorText = "✅ '$title' finished cleanly.") }
+            } catch (e: Exception) {
+                val dur = System.currentTimeMillis() - started
+                val err = e.message ?: "Failed"
+                val code = if (lastExit != 0) lastExit else 1
+                val res = CommandRunResult(title, commands.joinToString(" && "), code, dur, "$err\n$outBuf".takeLast(4000), false)
+                log("❌ FAILED: $err")
+                _state.update { it.copy(isRunning = false, runningTitle = "", lastResult = res, aiMonitorText = "❌ $err") }
+            } finally {
+                FlasherForegroundService.stop(context)
+            }
+        }
+    }
+
+    fun runTrackedCommand(context: Context, title: String, command: String, timeoutSeconds: Long = 300, onDone: ((CommandRunResult) -> Unit)? = null) {
+        if (_state.value.isRunning) { log("⚠ Another job is already running."); return }
+        cancelFlag.set(false)
+        FlasherForegroundService.start(context, title, command)
+        activeJob = scope.launch {
+            _state.update { it.copy(isRunning = true, runningTitle = title, aiMonitorText = "Running $title...") }
+            val started = System.currentTimeMillis()
+            val (exit, out) = executeSingleSmart(context, command, timeoutSeconds)
+            val dur = System.currentTimeMillis() - started
+            val res = CommandRunResult(title, command, exit, dur, out.takeLast(4000), exit == 0)
+            log(if (res.succeeded) "✅ SUCCESS: $title (exit 0)" else "❌ FAILED: $title (exit $exit)")
             _state.update {
                 it.copy(
-                    isRunning = false,
-                    runningTitle = "",
-                    lastResult = runRes,
-                    aiMonitorText = if (runRes.succeeded) {
-                        "✅ '$title' finished cleanly (exit 0 in $secs)."
-                    } else {
-                        "❌ '$title' failed (exit ${runRes.exitCode}). Check the log above for the exact error."
-                    }
+                    isRunning = false, runningTitle = "", lastResult = res,
+                    aiMonitorText = if (res.succeeded) "✅ '$title' succeeded (exit 0)." else "❌ '$title' failed (exit $exit)."
                 )
             }
             FlasherForegroundService.stop(context)
-            onDone?.invoke(runRes)
+            onDone?.invoke(res)
         }
     }
 
-    /** Real on-demand tool check (actually checks binaries inside AntiGem's terminal, zero fake status!). */
+    private suspend fun executeSingleSmart(context: Context, command: String, timeoutSeconds: Long = 300): Pair<Int, String> {
+        val cmd = command.trim()
+        log("$ $cmd")
+        val um = context.getSystemService(Context.USB_SERVICE) as UsbManager
+
+        // 1. Try Native USB-OTG Fastboot first (NO Termux:API needed!)
+        if (cmd.startsWith("fastboot ")) {
+            val fbDev = FlasherUsbProtocol.findFastbootDevice(um)
+            if (fbDev != null && um.hasPermission(fbDev)) {
+                val client = FlasherUsbProtocol.FastbootClient.open(um, fbDev)
+                if (client != null) {
+                    client.use { fb ->
+                        val args = splitShellArgs(cmd.removePrefix("fastboot ").trim())
+                        if (args.size >= 3 && args[0] == "flash") {
+                            val part = args[1]
+                            val file = File(args[2])
+                            val r = fb.flashImageFile(part, file, { log(it) }, { pct ->
+                                FlasherForegroundService.update(context, "Flashing $part", "${(pct * 100).toInt()}%", (pct * 100).toInt())
+                            })
+                            log(if (r.ok) "OKAY ${r.payload}" else "FAIL ${r.payload}")
+                            return (if (r.ok) 0 else 1) to r.payload
+                        } else if (args.size >= 2 && args[0] == "getvar") {
+                            val r = fb.command("getvar:${args[1]}")
+                            r.info.forEach { log("(bootloader) $it") }
+                            log(if (r.ok) "${args[1]}: ${r.payload}" else "FAIL ${r.payload}")
+                            return (if (r.ok) 0 else 1) to (r.info.joinToString("\n") + "\n" + r.payload)
+                        } else {
+                            val fbCmd = when (args.firstOrNull()) {
+                                "reboot-bootloader" -> "reboot-bootloader"
+                                "reboot" -> if (args.getOrNull(1) == "recovery") "reboot-recovery" else if (args.getOrNull(1) == "fastboot") "reboot-fastboot" else "reboot"
+                                "erase" -> "erase:${args.getOrNull(1).orEmpty()}"
+                                "set_active" -> "set_active:${args.getOrNull(1).orEmpty()}"
+                                "flashing" -> "flashing ${args.drop(1).joinToString(" ")}"
+                                "oem" -> "oem ${args.drop(1).joinToString(" ")}"
+                                else -> args.joinToString(":")
+                            }
+                            val r = fb.command(fbCmd, 45_000)
+                            r.info.forEach { log("(bootloader) $it") }
+                            log(if (r.ok) "OKAY ${r.payload}" else "FAIL ${r.payload}")
+                            return (if (r.ok) 0 else 1) to r.payload
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Try Native USB-OTG ADB (sideload / shell)
+        if (cmd.startsWith("adb ")) {
+            val adbDev = FlasherUsbProtocol.findAdbDevice(um)
+            if (adbDev != null && um.hasPermission(adbDev)) {
+                val keyDir = File(context.filesDir, "adb_keys")
+                val adb = FlasherUsbProtocol.AdbClient.open(um, adbDev, keyDir)
+                if (adb != null) {
+                    adb.use { client ->
+                        val rest = cmd.removePrefix("adb ").trim()
+                        if (rest.startsWith("sideload ")) {
+                            val path = splitShellArgs(rest.removePrefix("sideload ").trim()).firstOrNull().orEmpty()
+                            val (ok, msg) = client.sideloadFile(File(path), { log(it) }, { pct ->
+                                FlasherForegroundService.update(context, "USB Sideload", "${(pct * 100).toInt()}%", (pct * 100).toInt())
+                            })
+                            log(msg)
+                            return (if (ok) 0 else 1) to msg
+                        } else if (rest.startsWith("shell ")) {
+                            val (ok, out) = client.runShell(rest.removePrefix("shell ").trim())
+                            out.lines().filter { it.isNotBlank() }.forEach { log(it) }
+                            return (if (ok) 0 else 1) to out
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback to AntiGem's built-in Linux terminal environment
+        val res = LocalEnvironmentManager.executeCommand(cmd, context, timeoutSeconds = timeoutSeconds) {
+            if (it.isNotBlank()) log(it)
+        }
+        return res.exitCode to res.output
+    }
+
+    // ---- Debloater ----
+    fun scanInstalledPackages(context: Context) {
+        scope.launch {
+            log("Scanning third-party & bloat packages...")
+            val (_, out) = executeSingleSmart(context, "adb shell pm list packages")
+            val installed = out.lines().mapNotNull {
+                it.trim().takeIf { l -> l.startsWith("package:") }?.removePrefix("package:")?.trim()
+            }.toSet()
+            if (installed.isEmpty()) {
+                log("No ADB package list returned. Showing safe curated presets (connect USB ADB to run).")
+                return@launch
+            }
+            val merged = presetBloatList.map { it.copy(removed = it.packageName !in installed) } +
+                installed.filter { p -> presetBloatList.none { it.packageName == p } && p !in PROTECTED_PACKAGES }
+                    .take(40).map { p -> BloatPackage(p, p.substringAfterLast('.'), "Device", "Installed", safeToRemove = true) }
+            _state.update { it.copy(bloatList = merged) }
+            log("✅ Found ${installed.size} packages.")
+        }
+    }
+
+    fun debloatOrRestore(context: Context, pkg: BloatPackage, remove: Boolean) {
+        if (remove && pkg.packageName in PROTECTED_PACKAGES) {
+            log("❌ BLOCKED: ${pkg.packageName} is critical to Android boot!")
+            return
+        }
+        val cmd = if (remove) "adb shell pm uninstall -k --user 0 ${pkg.packageName}"
+        else "adb shell cmd package install-existing ${pkg.packageName}"
+        runTrackedCommand(context, if (remove) "Debloat ${pkg.label}" else "Restore ${pkg.label}", cmd, 30) { res ->
+            if (res.succeeded) {
+                _state.update { s ->
+                    s.copy(bloatList = s.bloatList.map { if (it.packageName == pkg.packageName) it.copy(removed = remove) else it })
+                }
+            }
+        }
+    }
+
+    // ---- GitHub Link Importer (Inspect -> Approve -> Install + Add Skill) ----
+    fun inspectGitHubLink(url: String) {
+        val clean = url.trim().removeSuffix(".git").removeSuffix("/")
+        val match = Regex("""github\.com/([^/]+)/([^/]+)""").find(clean)
+        if (match == null) {
+            log("❌ Invalid GitHub URL: $url")
+            return
+        }
+        val owner = match.groupValues[1]
+        val repo = match.groupValues[2]
+        val fullName = "$owner/$repo"
+        scope.launch {
+            log("Inspecting GitHub repo $fullName...")
+            val meta = runCatching { JSONObject(httpGet("https://api.github.com/repos/$fullName")) }.getOrNull()
+            val branch = meta?.optString("default_branch")?.takeIf { it.isNotBlank() } ?: "main"
+            val desc = meta?.optString("description").orEmpty().ifBlank { "GitHub tool repository" }
+            val readme = runCatching { httpGet("https://raw.githubusercontent.com/$fullName/$branch/README.md") }.getOrDefault("")
+            val skillMd = runCatching { httpGet("https://raw.githubusercontent.com/$fullName/$branch/SKILL.md") }.getOrDefault("")
+            val installSh = runCatching { httpGet("https://raw.githubusercontent.com/$fullName/$branch/install.sh") }.getOrDefault("")
+            val pyproject = runCatching { httpGet("https://raw.githubusercontent.com/$fullName/$branch/pyproject.toml") }.getOrDefault("")
+
+            val warnings = mutableListOf<String>()
+            if (installSh.contains("/data/data/com.termux")) warnings += "Script references com.termux path (will adapt \$PREFIX)."
+            if (installSh.contains("curl") && installSh.contains("bash")) warnings += "Installer pipes curl to bash — review carefully!"
+
+            val installCmd = when {
+                pyproject.contains("name = \"") -> {
+                    val pkgName = Regex("""name\s*=\s*"([^"]+)"""").find(pyproject)?.groupValues?.get(1) ?: repo
+                    "pip install -U $pkgName || pip install -U git+https://github.com/$fullName.git"
+                }
+                installSh.isNotBlank() -> "git clone --depth 1 https://github.com/$fullName.git \"\$HOME/tools/$repo\""
+                else -> "git clone --depth 1 https://github.com/$fullName.git \"\$HOME/tools/$repo\""
+            }
+            val previewText = (skillMd.ifBlank { installSh }.ifBlank { readme }).take(700)
+            _state.update {
+                it.copy(
+                    githubPreview = GitHubRepoPreview(
+                        repoUrl = "https://github.com/$fullName",
+                        fullName = fullName,
+                        description = desc,
+                        hasSkillMd = skillMd.isNotBlank(),
+                        skillContent = skillMd,
+                        installCommand = installCmd,
+                        scriptPreview = previewText,
+                        warnings = warnings
+                    )
+                )
+            }
+            log("✅ Inspected $fullName${if (skillMd.isNotBlank()) " (SKILL.md found!)" else ""}")
+        }
+    }
+
+    fun installInspectedGitHubTool(context: Context) {
+        val preview = _state.value.githubPreview ?: return
+        runTrackedCommand(context, "Install ${preview.fullName}", preview.installCommand, 600) { res ->
+            if (res.succeeded) {
+                if (preview.hasSkillMd && preview.skillContent.isNotBlank()) {
+                    val skillName = preview.fullName.substringAfter('/').lowercase().replace(Regex("[^a-z0-9_-]"), "-")
+                    val dir = File(LocalEnvironmentManager.getHomeDir(context), ".gemini/antigravity/skills/$skillName").apply { mkdirs() }
+                    File(dir, "SKILL.md").writeText(preview.skillContent)
+                    log("✅ Saved AI Skill to ~/.gemini/antigravity/skills/$skillName/SKILL.md")
+                }
+                _state.update { s ->
+                    s.copy(
+                        githubPreview = null,
+                        importedTools = (s.importedTools.filterNot { it.fullName == preview.fullName } + preview)
+                    )
+                }
+            }
+        }
+    }
+
     fun refreshInstalledTools(context: Context) {
         scope.launch {
             val status = mutableMapOf<String, Boolean>()
@@ -280,15 +492,13 @@ object FlasherEngine {
 
     fun installOrRemoveTool(context: Context, pack: ToolPack, install: Boolean) {
         val cmd = if (install) pack.installCmd else pack.uninstallCmd
-        val label = if (install) "Install ${pack.name}" else "Remove ${pack.name}"
         _state.update { it.copy(toolBusyId = pack.id) }
-        runTrackedCommand(context, label, cmd, timeoutSeconds = 600) {
+        runTrackedCommand(context, if (install) "Install ${pack.name}" else "Remove ${pack.name}", cmd, 600) {
             _state.update { it.copy(toolBusyId = null) }
             refreshInstalledTools(context)
         }
     }
 
-    /** Copies a picked SAF URI into Flasher's working folder so adb/fastboot CLI tools can read its real file path. */
     fun copyUriToWorkspace(context: Context, uri: Uri, subFolder: String): Pair<String, File> {
         val (name, _) = queryMeta(context, uri)
         val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "flasher")
@@ -303,38 +513,19 @@ object FlasherEngine {
 
     fun pickAndPrepareRom(context: Context, uri: Uri, autoCopyForCli: Boolean) {
         scope.launch {
-            _state.update {
-                it.copy(
-                    aospStage = AospStage.PREPARING,
-                    aospStatusText = "Inspecting archive & checking compatibility...",
-                    aospProgress = 0.1f,
-                    aiMonitorText = "AI inspecting ROM archive structure, recovery image, scripts & safety rules..."
-                )
-            }
-            log("Analyzing selected file...")
+            _state.update { it.copy(aospStage = AospStage.PREPARING, aospStatusText = "Inspecting archive...", aospProgress = 0.1f) }
             val report = withContext(Dispatchers.IO) { analyzeUri(context, uri) }
             var finalLocalPath = ""
             if (autoCopyForCli && report.sizeBytes in 1..(6L * 1024 * 1024 * 1024)) {
-                log("Staging ${report.fileName} for adb/fastboot CLI...")
                 val (_, copied) = withContext(Dispatchers.IO) { copyUriToWorkspace(context, uri, "roms") }
                 finalLocalPath = copied.absolutePath
             }
-
-            // If the ROM ZIP contains a recovery.img, auto-extract it ready for flashing!
             var autoRecPath = _state.value.recoveryLocalPath
             var autoRecName = _state.value.recoveryFileName
             if (report.hasRecoveryImg && report.recoveryEntryName.isNotBlank()) {
-                log("Found bundled recovery inside ROM: ${report.recoveryEntryName}. Extracting...")
-                val extracted = withContext(Dispatchers.IO) {
-                    extractEntry(context, uri, report.fileName, report.recoveryEntryName)
-                }
-                if (extracted.first) {
-                    autoRecPath = extracted.second
-                    autoRecName = File(extracted.second).name
-                    log("✅ Auto-extracted recovery: $autoRecName")
-                }
+                val (ok, path) = withContext(Dispatchers.IO) { extractEntry(context, uri, report.fileName, report.recoveryEntryName) }
+                if (ok) { autoRecPath = path; autoRecName = File(path).name; log("✅ Auto-extracted recovery: $autoRecName") }
             }
-
             val updated = report.copy(localPath = finalLocalPath)
             _state.update {
                 it.copy(
@@ -342,16 +533,12 @@ object FlasherEngine {
                     recoveryLocalPath = autoRecPath,
                     recoveryFileName = autoRecName,
                     aospStage = if (updated.verdict == CheckVerdict.UNSAFE) AospStage.FAILED else AospStage.READY,
-                    aospStatusText = if (updated.verdict == CheckVerdict.UNSAFE) {
-                        "Pre-flight check flagged unsafe/unreadable file."
-                    } else {
-                        "Prepared! ${if (autoRecName.isNotBlank()) "Recovery ready: $autoRecName" else "Pick a recovery .img (optional) or tap Start AOSP Auto Flash."}"
-                    },
+                    aospStatusText = if (updated.verdict == CheckVerdict.UNSAFE) "Unsafe/unreadable file" else "Prepared & ready!",
                     aospProgress = 0.2f,
                     aiMonitorText = updated.summary
                 )
             }
-            log("Pre-flight complete: ${updated.fileName} → ${updated.verdict.name} (${updated.issues.size} issues)")
+            log("Pre-flight complete: ${updated.fileName} → ${updated.verdict.name}")
         }
     }
 
@@ -359,168 +546,69 @@ object FlasherEngine {
         scope.launch {
             val (name, file) = withContext(Dispatchers.IO) { copyUriToWorkspace(context, uri, "recovery") }
             _state.update { it.copy(recoveryFileName = name, recoveryLocalPath = file.absolutePath) }
-            log("✅ Recovery image staged: $name")
+            log("✅ Recovery staged: $name")
         }
     }
 
-    /**
-     * Exact AOSP Auto Flasher pipeline requested by user:
-     * 1) Prepare ROM (done) -> 2) Flash recovery (if staged) -> 3) Reboot to recovery
-     * -> 4) Continuously poll ADB for `sideload` mode -> 5) AUTOMATICALLY start `adb sideload <rom>`!
-     */
     fun startAospAutoFlash(context: Context, flashRecovery: Boolean) {
         val st = _state.value
         val romPath = st.romReport.localPath
-        if (romPath.isBlank() || !File(romPath).exists()) {
-            log("❌ Pick an AOSP ROM ZIP first so it can be prepared.")
-            return
-        }
-        if (st.isRunning) {
-            log("⚠ Another job is already running.")
-            return
-        }
+        if (romPath.isBlank() || !File(romPath).exists()) { log("❌ Pick an AOSP ROM ZIP first."); return }
+        if (st.isRunning) { log("⚠ Another job is already running."); return }
         cancelFlag.set(false)
-        FlasherForegroundService.start(context, "AOSP Auto Flasher", "Starting automated flow...")
+        FlasherForegroundService.start(context, "AOSP Auto Flasher", "Preparing...")
         activeJob = scope.launch {
-            _state.update {
-                it.copy(
-                    isRunning = true,
-                    runningTitle = "AOSP Auto Flasher",
-                    lastResult = null,
-                    aiMonitorText = "Starting AOSP Auto Flasher pipeline..."
-                )
-            }
+            _state.update { it.copy(isRunning = true, runningTitle = "AOSP Auto Flasher", lastResult = null) }
             try {
-                // Step 2: Flash recovery (if selected & available)
                 if (flashRecovery && st.recoveryLocalPath.isNotBlank() && File(st.recoveryLocalPath).exists()) {
-                    _state.update {
-                        it.copy(
-                            aospStage = AospStage.FLASHING_RECOVERY,
-                            aospStatusText = "Flashing ${st.recoveryFileName}...",
-                            aospProgress = 0.3f,
-                            aiMonitorText = "Flashing recovery image over fastboot..."
-                        )
-                    }
-                    FlasherForegroundService.update(context, "AOSP Auto Flasher", "Flashing recovery...", 30)
-                    val fbCmd = "fastboot flash recovery '${st.recoveryLocalPath}'"
-                    log("$ $fbCmd")
-                    val r = LocalEnvironmentManager.executeCommand(fbCmd, context, timeoutSeconds = 180) { if (it.isNotBlank()) log(it) }
-                    if (r.exitCode != 0) {
-                        throw IllegalStateException("Recovery flash failed (exit ${r.exitCode}). Ensure phone is in Fastboot mode and unlocked.")
-                    }
-                    log("✅ Recovery flashed OK (exit 0)")
-
-                    // Step 3: Reboot to recovery
-                    _state.update {
-                        it.copy(
-                            aospStage = AospStage.REBOOTING_RECOVERY,
-                            aospStatusText = "Rebooting phone into recovery...",
-                            aospProgress = 0.45f,
-                            aiMonitorText = "Sending fastboot reboot recovery..."
-                        )
-                    }
-                    FlasherForegroundService.update(context, "AOSP Auto Flasher", "Rebooting to recovery...", 45)
-                    val rb = LocalEnvironmentManager.executeCommand("fastboot reboot recovery", context, timeoutSeconds = 30) { if (it.isNotBlank()) log(it) }
-                    if (rb.exitCode != 0) {
-                        log("⚠ fastboot reboot recovery returned exit ${rb.exitCode} — you can boot Recovery manually (Power + Vol Up).")
-                    }
+                    _state.update { it.copy(aospStage = AospStage.FLASHING_RECOVERY, aospStatusText = "Flashing ${st.recoveryFileName}...", aospProgress = 0.3f) }
+                    val (exit, _) = executeSingleSmart(context, "fastboot flash recovery '${st.recoveryLocalPath}'")
+                    if (exit != 0) throw IllegalStateException("Recovery flash failed (exit $exit). Connect phone in Fastboot mode.")
+                    _state.update { it.copy(aospStage = AospStage.REBOOTING_RECOVERY, aospStatusText = "Rebooting to recovery...", aospProgress = 0.45f) }
+                    executeSingleSmart(context, "fastboot reboot recovery")
                 }
 
-                // Step 4: Watch continuously until user selects "Apply Update -> Apply from ADB" (sideload)
                 _state.update {
                     it.copy(
                         aospStage = AospStage.WAITING_SIDELOAD,
-                        aospStatusText = "On your phone tap: Apply Update → Apply from ADB. Sideload will start automatically!",
+                        aospStatusText = "Tap 'Apply Update → Apply from ADB' on your phone — Sideload will start automatically!",
                         aospProgress = 0.6f,
-                        aiMonitorText = "Watching ADB for 'sideload' mode every 1.5s. The moment you select Sideload on your phone, I will start flashing automatically!"
+                        aiMonitorText = "Watching USB-OTG & ADB for sideload mode..."
                     )
                 }
-                FlasherForegroundService.update(context, "AOSP Auto Flasher", "Waiting for Sideload mode on phone...", 60)
-                log("👀 Waiting for device in 'sideload' mode... Tap 'Apply from ADB' on target phone.")
+                FlasherForegroundService.update(context, "AOSP Auto Flasher", "Waiting for Sideload mode...", 60)
+                log("👀 Waiting for 'sideload' mode on phone...")
 
-                var sideloadDetected = false
+                var detected = false
+                val um = context.getSystemService(Context.USB_SERVICE) as UsbManager
+                val keyDir = File(context.filesDir, "adb_keys")
                 var attempts = 0
-                while (isActive && !cancelFlag.get() && attempts < 200) { // up to ~5 minutes
+                while (isActive && !cancelFlag.get() && attempts < 240) {
                     attempts++
-                    val devRes = LocalEnvironmentManager.executeCommand("adb devices", context, timeoutSeconds = 10)
-                    val lines = devRes.output.lines().drop(1).filter { it.isNotBlank() }
-                    val mode = when {
-                        lines.any { it.endsWith("\tsideload") || it.contains(" sideload") } -> "sideload"
-                        lines.any { it.endsWith("\trecovery") || it.contains(" recovery") } -> "recovery"
-                        lines.any { it.endsWith("\tdevice") } -> "device"
-                        else -> ""
+                    val usbAdb = FlasherUsbProtocol.findAdbDevice(um)
+                    if (usbAdb != null && um.hasPermission(usbAdb)) {
+                        val c = FlasherUsbProtocol.AdbClient.open(um, usbAdb, keyDir)
+                        val lbl = c?.use { it.deviceModeLabel() }
+                        if (lbl == "sideload") { detected = true; break }
                     }
-                    _state.update { s -> s.copy(device = s.device.copy(adbMode = mode)) }
-                    if (mode == "sideload") {
-                        sideloadDetected = true
-                        break
-                    }
-                    delay(1500)
+                    val cliOut = LocalEnvironmentManager.executeCommand("adb devices", context, timeoutSeconds = 8).output
+                    if (cliOut.contains("sideload")) { detected = true; break }
+                    delay(1200)
                 }
-                if (!sideloadDetected) {
-                    throw IllegalStateException("Timed out waiting for Sideload mode (5 min). Select 'Apply from ADB' and retry.")
-                }
+                if (!detected) throw IllegalStateException("Timed out waiting for Sideload mode.")
 
-                // Step 5: Automatically start adb sideload!
-                log("🚀 Sideload mode detected! Starting adb sideload automatically...")
-                _state.update {
-                    it.copy(
-                        aospStage = AospStage.SIDELOADING,
-                        aospStatusText = "Auto-sideloading ${st.romReport.fileName}...",
-                        aospProgress = 0.72f,
-                        aiMonitorText = "Sideload active! Do NOT unplug USB-OTG cable until complete (47% stop on some recoveries is normal)."
-                    )
-                }
-                FlasherForegroundService.update(context, "AOSP Auto Flasher", "Sideloading ${st.romReport.fileName}...", 75)
-                val slCmd = "adb sideload '$romPath'"
-                log("$ $slCmd")
-                val slRes = LocalEnvironmentManager.executeCommand(slCmd, context, timeoutSeconds = 1800) { line ->
-                    if (line.isNotBlank()) {
-                        log(line)
-                        val pctMatch = Regex("""(\d+)%""").find(line)?.groupValues?.get(1)?.toIntOrNull()
-                        if (pctMatch != null) {
-                            val p = 0.7f + (pctMatch / 100f) * 0.28f
-                            _state.update { s -> s.copy(aospProgress = p.coerceIn(0.7f, 0.99f), aospStatusText = "Sideloading: $pctMatch%") }
-                            FlasherForegroundService.update(context, "AOSP Auto Flasher", "Sideloading $pctMatch%...", pctMatch)
-                        }
-                    }
-                }
-                val result = CommandRunResult(
-                    title = "AOSP Auto Sideload",
-                    command = slCmd,
-                    exitCode = slRes.exitCode,
-                    durationMs = slRes.durationMs,
-                    outputTail = slRes.output.takeLast(4000),
-                    succeeded = slRes.exitCode == 0 || slRes.output.contains("Total xfer", ignoreCase = true)
-                )
-                if (!result.succeeded) {
-                    throw IllegalStateException("adb sideload failed (exit ${slRes.exitCode}).")
-                }
-                log("✅ SUCCESS: AOSP ROM sideloaded cleanly!")
-                _state.update {
-                    it.copy(
-                        isRunning = false,
-                        runningTitle = "",
-                        aospStage = AospStage.DONE,
-                        aospStatusText = "✅ AOSP ROM flashed! Flash GApps/Magisk or reboot system.",
-                        aospProgress = 1f,
-                        lastResult = result,
-                        aiMonitorText = "✅ Sideload complete! On your phone you can flash GApps/Magisk next, or tap Reboot system now."
-                    )
-                }
+                _state.update { it.copy(aospStage = AospStage.SIDELOADING, aospStatusText = "Auto-sideloading ${st.romReport.fileName}...", aospProgress = 0.75f) }
+                val (slExit, slOut) = executeSingleSmart(context, "adb sideload '$romPath'", 1800)
+                val ok = slExit == 0 || slOut.contains("DONE", true) || slOut.contains("Total xfer", true)
+                if (!ok) throw IllegalStateException("Sideload failed (exit $slExit).")
+
+                val res = CommandRunResult("AOSP Auto Sideload", "adb sideload '$romPath'", 0, 0L, slOut, true)
+                log("✅ SUCCESS: AOSP ROM sideloaded!")
+                _state.update { it.copy(isRunning = false, runningTitle = "", aospStage = AospStage.DONE, aospStatusText = "✅ Flashed! Reboot system or flash GApps.", aospProgress = 1f, lastResult = res, aiMonitorText = "✅ Sideload complete!") }
             } catch (e: Exception) {
-                val msg = e.message ?: "Auto flash stopped"
+                val msg = e.message ?: "Failed"
                 log("❌ FAILED: $msg")
-                _state.update {
-                    it.copy(
-                        isRunning = false,
-                        runningTitle = "",
-                        aospStage = AospStage.FAILED,
-                        aospStatusText = msg,
-                        lastResult = CommandRunResult("AOSP Auto Flasher", "aosp-auto", 1, 0L, msg, false),
-                        aiMonitorText = "❌ $msg"
-                    )
-                }
+                _state.update { it.copy(isRunning = false, runningTitle = "", aospStage = AospStage.FAILED, aospStatusText = msg, lastResult = CommandRunResult("AOSP Auto", "aosp-auto", 1, 0L, msg, false), aiMonitorText = "❌ $msg") }
             } finally {
                 FlasherForegroundService.stop(context)
             }
@@ -530,113 +618,37 @@ object FlasherEngine {
     fun scanUsbAndAdb(context: Context) {
         scope.launch {
             val um = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val dev = um.deviceList.values.firstOrNull()
-            var mode = "NONE"
-            var codename = ""
-            var slot = ""
-            var unlocked: Boolean? = null
-            var name = ""
+            val dev = FlasherUsbProtocol.findFastbootDevice(um) ?: FlasherUsbProtocol.findAdbDevice(um) ?: um.deviceList.values.firstOrNull()
+            var mode = "NONE"; var codename = ""; var slot = ""; var unlocked: Boolean? = null; var name = ""; var nativeReady = false
             if (dev != null) {
                 name = dev.productName ?: "USB Device (0x${dev.vendorId.toString(16)})"
                 if (!um.hasPermission(dev)) {
                     val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                     um.requestPermission(dev, PendingIntent.getBroadcast(context, 0, Intent(ACTION_USB_PERMISSION), flags))
                 } else {
-                    for (i in 0 until dev.interfaceCount) {
-                        val intf = dev.getInterface(i)
-                        if (intf.interfaceClass == 0xFF && intf.interfaceSubclass == 0x42) {
-                            mode = when (intf.interfaceProtocol) {
-                                0x03 -> "FASTBOOT"
-                                0x01 -> "ADB"
-                                else -> "USB"
-                            }
-                        }
-                    }
-                    if (mode == "FASTBOOT") {
-                        readFastbootVars(um, dev)?.let { vars ->
-                            codename = vars["product"].orEmpty()
-                            slot = vars["current-slot"].orEmpty()
-                            unlocked = when (vars["unlocked"]?.lowercase()) {
-                                "yes", "true", "1" -> true
-                                "no", "false", "0" -> false
-                                else -> null
-                            }
-                        }
+                    nativeReady = true
+                    FlasherUsbProtocol.FastbootClient.open(um, dev)?.use { fb ->
+                        mode = "FASTBOOT"
+                        codename = fb.getVar("product").orEmpty()
+                        slot = fb.getVar("current-slot").orEmpty()
+                        unlocked = when (fb.getVar("unlocked")?.lowercase()) { "yes", "true", "1" -> true; "no", "false", "0" -> false; else -> null }
+                    } ?: FlasherUsbProtocol.AdbClient.open(um, dev, File(context.filesDir, "adb_keys"))?.use { adb ->
+                        mode = adb.deviceModeLabel().uppercase()
                     }
                 }
             }
-            val adbOut = LocalEnvironmentManager.executeCommand("adb devices", context, timeoutSeconds = 8).output
-            val adbMode = when {
-                adbOut.contains("sideload") -> "sideload"
-                adbOut.contains("recovery") -> "recovery"
-                adbOut.lines().drop(1).any { it.endsWith("\tdevice") } -> "device"
-                else -> ""
-            }
-            if (mode == "NONE" && adbMode.isNotBlank()) mode = adbMode.uppercase()
             _state.update {
-                it.copy(
-                    device = UsbDeviceSnapshot(
-                        connected = dev != null || adbMode.isNotBlank(),
-                        name = name.ifBlank { if (adbMode.isNotBlank()) "ADB Device" else "" },
-                        mode = mode,
-                        codename = codename,
-                        slot = slot,
-                        unlocked = unlocked,
-                        adbMode = adbMode
-                    )
-                )
+                it.copy(device = UsbDeviceSnapshot(dev != null, name, mode, codename, slot, unlocked, null, if (mode in setOf("DEVICE", "RECOVERY", "SIDELOAD")) mode.lowercase() else "", nativeReady))
             }
-            log("USB/ADB scan: mode=$mode codename=${codename.ifBlank { "—" }} adb=${adbMode.ifBlank { "—" }}")
-        }
-    }
-
-    private fun readFastbootVars(um: UsbManager, dev: UsbDevice): Map<String, String>? {
-        var epOut: UsbEndpoint? = null
-        var epIn: UsbEndpoint? = null
-        var targetIntf = dev.getInterface(0)
-        for (i in 0 until dev.interfaceCount) {
-            val intf = dev.getInterface(i)
-            if (intf.interfaceClass == 0xFF && intf.interfaceSubclass == 0x42 && intf.interfaceProtocol == 0x03) {
-                targetIntf = intf
-                for (j in 0 until intf.endpointCount) {
-                    val ep = intf.getEndpoint(j)
-                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                        if (ep.direction == UsbConstants.USB_DIR_OUT) epOut = ep
-                        if (ep.direction == UsbConstants.USB_DIR_IN) epIn = ep
-                    }
-                }
-            }
-        }
-        val out = epOut ?: return null
-        val inp = epIn ?: return null
-        val conn = um.openDevice(dev) ?: return null
-        if (!conn.claimInterface(targetIntf, true)) { conn.close(); return null }
-        return try {
-            val map = mutableMapOf<String, String>()
-            val buf = ByteArray(256)
-            listOf("product", "current-slot", "unlocked").forEach { key ->
-                val cmd = "getvar:$key".toByteArray(StandardCharsets.US_ASCII)
-                if (conn.bulkTransfer(out, cmd, cmd.size, 3000) > 0) {
-                    val len = conn.bulkTransfer(inp, buf, buf.size, 3000)
-                    if (len > 4) {
-                        val txt = String(buf, 0, len, StandardCharsets.US_ASCII)
-                        if (txt.startsWith("OKAY")) map[key] = txt.removePrefix("OKAY").trim()
-                    }
-                }
-            }
-            map
-        } finally {
-            runCatching { conn.releaseInterface(targetIntf) }
-            runCatching { conn.close() }
+            log("USB Scan: mode=$mode codename=${codename.ifBlank { "—" }} nativeUsb=$nativeReady")
         }
     }
 
     fun approveFix() {
         _state.update { it.copy(romReport = it.romReport.copy(fixApproved = true)) }
-        log("✅ Auto-fix approved by user.")
+        log("✅ Auto-fix approved.")
     }
 
-    // ---- ROM Archive Inspection & Hybrid Auto-Fixer ----
     fun analyzeUri(context: Context, uri: Uri): RomReport {
         val (fileName, fileSize) = queryMeta(context, uri)
         val lower = fileName.lowercase()
@@ -644,126 +656,70 @@ object FlasherEngine {
             lower.endsWith(".sh") || lower.endsWith(".bat") || lower.endsWith(".cmd") -> {
                 val txt = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(StandardCharsets.UTF_8) } ?: ""
                 val (fixed, issues, diffs, verdict) = analyzeAndFixScript(fileName, txt)
-                RomReport(
-                    fileName = fileName, uriString = uri.toString(), sizeBytes = fileSize,
-                    archiveType = "Script", verdict = verdict, scripts = listOf(fileName),
-                    originalScriptName = fileName, fixedScriptText = fixed,
-                    issues = issues, diffLines = diffs,
-                    summary = "Script analyzed: ${verdict.name} (${issues.size} issues)."
-                )
+                RomReport(fileName, uri.toString(), "", fileSize, "Script", verdict, false, false, "", emptyList(), listOf(fileName), emptyList(), fileName, fixed, issues, diffs, "Script checked: ${verdict.name}")
             }
             lower.endsWith(".zip") -> inspectZip(context, uri, fileName, fileSize)
             lower.endsWith(".tgz") || lower.endsWith(".tar.gz") -> inspectTar(context, uri, fileName, fileSize, true)
             lower.endsWith(".tar") -> inspectTar(context, uri, fileName, fileSize, false)
-            lower.endsWith(".img") -> RomReport(
-                fileName = fileName, uriString = uri.toString(), sizeBytes = fileSize,
-                archiveType = "Image", verdict = CheckVerdict.FLASHABLE, images = listOf(fileName),
-                hasRecoveryImg = lower.contains("recovery"),
-                summary = "Image ready. Select exact partition before flashing."
-            )
-            else -> RomReport(
-                fileName = fileName, uriString = uri.toString(), sizeBytes = fileSize,
-                archiveType = lower.substringAfterLast('.', "FILE").uppercase(),
-                verdict = CheckVerdict.FIXABLE,
-                summary = "Install Archive Pack in Tools to handle .7z/.rar directly."
-            )
+            lower.endsWith(".img") -> RomReport(fileName, uri.toString(), "", fileSize, "Image", CheckVerdict.FLASHABLE, false, lower.contains("recovery"), "", listOf(fileName), emptyList(), emptyList(), "", "", emptyList(), emptyList(), "Image ready for flashing.")
+            else -> RomReport(fileName, uri.toString(), "", fileSize, lower.substringAfterLast('.', "FILE").uppercase(), CheckVerdict.FIXABLE, summary = "Install Archive Pack for .7z/.rar.")
         }
     }
 
     private fun inspectZip(context: Context, uri: Uri, fileName: String, fileSize: Long): RomReport {
-        val entries = mutableListOf<ArchiveEntry>()
-        val images = mutableListOf<String>()
-        val scripts = mutableListOf<String>()
-        var hasPayload = false
-        var recEntry = ""
-        var scriptName = ""
-        var scriptTxt = ""
-
+        val entries = mutableListOf<ArchiveEntry>(); val images = mutableListOf<String>(); val scripts = mutableListOf<String>()
+        var hasPayload = false; var recEntry = ""; var scriptName = ""; var scriptTxt = ""
         context.contentResolver.openInputStream(uri)?.use { raw ->
             ZipInputStream(BufferedInputStream(raw)).use { zis ->
-                var e = zis.nextEntry
-                var count = 0
+                var e = zis.nextEntry; var count = 0
                 while (e != null && count < 500) {
                     count++
-                    val n = e.name
-                    val b = n.substringAfterLast('/').lowercase()
-                    entries.add(ArchiveEntry(n, e.size.coerceAtLeast(0L), e.isDirectory))
+                    val n = e.name; val b = n.substringAfterLast('/').lowercase()
+                    entries += ArchiveEntry(n, e.size.coerceAtLeast(0L), e.isDirectory)
                     if (!e.isDirectory) {
                         if (b == "payload.bin") hasPayload = true
                         if (b == "recovery.img" && recEntry.isBlank()) recEntry = n
-                        if (b.endsWith(".img")) images.add(n)
+                        if (b.endsWith(".img")) images += n
                         if (b.endsWith(".sh") || b.endsWith(".bat")) {
-                            scripts.add(n)
-                            if (scriptTxt.isBlank() && (b.contains("flash_all") || b.endsWith(".sh") || b.endsWith(".bat"))) {
-                                val out = ByteArrayOutputStream()
-                                val buf = ByteArray(4096)
-                                var total = 0
-                                while (total < 128 * 1024) {
-                                    val r = zis.read(buf, 0, minOf(buf.size, 128 * 1024 - total))
-                                    if (r <= 0) break
-                                    out.write(buf, 0, r); total += r
-                                }
-                                scriptName = n
-                                scriptTxt = out.toByteArray().toString(StandardCharsets.UTF_8)
+                            scripts += n
+                            if (scriptTxt.isBlank()) {
+                                val out = ByteArrayOutputStream(); val buf = ByteArray(4096); var tot = 0
+                                while (tot < 128 * 1024) { val r = zis.read(buf, 0, minOf(4096, 128 * 1024 - tot)); if (r <= 0) break; out.write(buf, 0, r); tot += r }
+                                scriptName = n; scriptTxt = out.toByteArray().toString(StandardCharsets.UTF_8)
                             }
                         }
                     }
-                    zis.closeEntry()
-                    e = zis.nextEntry
+                    zis.closeEntry(); e = zis.nextEntry
                 }
             }
         }
         val fix = if (scriptTxt.isNotBlank()) analyzeAndFixScript(scriptName, scriptTxt) else null
         val verdict = fix?.verdict ?: if (hasPayload || images.isNotEmpty() || entries.any { it.name.contains("META-INF") }) CheckVerdict.FLASHABLE else CheckVerdict.FIXABLE
-        return RomReport(
-            fileName = fileName, uriString = uri.toString(), sizeBytes = fileSize,
-            archiveType = if (hasPayload) "AOSP OTA ZIP (payload.bin)" else if (scriptName.isNotBlank()) "Hybrid / Fastboot ZIP" else "ZIP Archive",
-            verdict = verdict, hasPayloadBin = hasPayload, hasRecoveryImg = recEntry.isNotBlank(), recoveryEntryName = recEntry,
-            images = images.take(60), scripts = scripts.take(20), entries = entries.take(300),
-            originalScriptName = scriptName, fixedScriptText = fix?.fixed.orEmpty(),
-            issues = fix?.issues ?: emptyList(), diffLines = fix?.diffs ?: emptyList(),
-            summary = if (fix != null) "Script checked: ${verdict.name} (${fix.issues.size} issues)."
-            else "ZIP ready (${entries.size} entries${if (hasPayload) ", payload.bin" else ""}${if (recEntry.isNotBlank()) ", recovery.img" else ""})."
-        )
+        return RomReport(fileName, uri.toString(), "", fileSize, if (hasPayload) "AOSP OTA ZIP" else "ZIP Archive", verdict, hasPayload, recEntry.isNotBlank(), recEntry, images.take(60), scripts.take(20), entries.take(300), scriptName, fix?.fixed.orEmpty(), fix?.issues ?: emptyList(), fix?.diffs ?: emptyList(), "ZIP checked (${entries.size} entries).")
     }
 
     private fun inspectTar(context: Context, uri: Uri, fileName: String, fileSize: Long, gzipped: Boolean): RomReport {
-        val entries = mutableListOf<ArchiveEntry>()
-        val images = mutableListOf<String>()
-        val scripts = mutableListOf<String>()
+        val entries = mutableListOf<ArchiveEntry>(); val images = mutableListOf<String>(); val scripts = mutableListOf<String>()
         var recEntry = ""
         context.contentResolver.openInputStream(uri)?.use { raw ->
             val stream: InputStream = if (gzipped) GZIPInputStream(BufferedInputStream(raw)) else BufferedInputStream(raw)
             stream.use { tar ->
-                val hdr = ByteArray(512)
-                var count = 0
+                val hdr = ByteArray(512); var count = 0
                 while (count < 400) {
                     if (readFully(tar, hdr) < 512 || hdr.all { it == 0.toByte() }) break
-                    val n = tarStr(hdr, 0, 100)
-                    val sz = tarOct(hdr, 124, 12)
-                    val isDir = hdr[156].toInt().toChar() == '5' || n.endsWith("/")
-                    entries.add(ArchiveEntry(n, sz, isDir))
-                    count++
+                    val n = tarStr(hdr, 0, 100); val sz = tarOct(hdr, 124, 12); val isDir = hdr[156].toInt().toChar() == '5' || n.endsWith("/")
+                    entries += ArchiveEntry(n, sz, isDir); count++
                     val b = n.substringAfterLast('/').lowercase()
                     if (!isDir) {
                         if (b == "recovery.img" && recEntry.isBlank()) recEntry = n
-                        if (b.endsWith(".img")) images.add(n)
-                        if (b.endsWith(".sh") || b.endsWith(".bat")) scripts.add(n)
+                        if (b.endsWith(".img")) images += n
+                        if (b.endsWith(".sh") || b.endsWith(".bat")) scripts += n
                     }
-                    skipBytes(tar, sz)
-                    val rem = sz % 512L
-                    if (rem != 0L) skipBytes(tar, 512L - rem)
+                    skipBytes(tar, sz); val rem = sz % 512L; if (rem != 0L) skipBytes(tar, 512L - rem)
                 }
             }
         }
-        return RomReport(
-            fileName = fileName, uriString = uri.toString(), sizeBytes = fileSize,
-            archiveType = if (gzipped) "Fastboot TGZ / TAR.GZ" else "TAR Archive",
-            verdict = if (images.isNotEmpty()) CheckVerdict.FLASHABLE else CheckVerdict.UNSAFE,
-            hasRecoveryImg = recEntry.isNotBlank(), recoveryEntryName = recEntry,
-            images = images.take(60), scripts = scripts.take(20), entries = entries.take(300),
-            summary = "TAR inspected: ${images.size} .img, ${scripts.size} scripts."
-        )
+        return RomReport(fileName, uri.toString(), "", fileSize, if (gzipped) "Fastboot TGZ" else "TAR", if (images.isNotEmpty()) CheckVerdict.FLASHABLE else CheckVerdict.UNSAFE, false, recEntry.isNotBlank(), recEntry, images.take(60), scripts.take(20), entries.take(300), summary = "TAR inspected: ${images.size} .img, ${scripts.size} scripts.")
     }
 
     fun extractEntry(context: Context, uri: Uri, archiveName: String, entryName: String): Pair<Boolean, String> {
@@ -777,12 +733,8 @@ object FlasherEngine {
                     ZipInputStream(BufferedInputStream(raw)).use { zis ->
                         var e = zis.nextEntry
                         while (e != null) {
-                            if (e.name == entryName && !e.isDirectory) {
-                                FileOutputStream(outFile).use { fos -> zis.copyTo(fos, 64 * 1024) }
-                                return true to outFile.absolutePath
-                            }
-                            zis.closeEntry()
-                            e = zis.nextEntry
+                            if (e.name == entryName && !e.isDirectory) { FileOutputStream(outFile).use { zis.copyTo(it, 64 * 1024) }; return true to outFile.absolutePath }
+                            zis.closeEntry(); e = zis.nextEntry
                         }
                     }
                 }
@@ -794,79 +746,43 @@ object FlasherEngine {
                         val hdr = ByteArray(512)
                         while (true) {
                             if (readFully(tar, hdr) < 512 || hdr.all { it == 0.toByte() }) break
-                            val n = tarStr(hdr, 0, 100)
-                            val sz = tarOct(hdr, 124, 12)
-                            if (n == entryName) {
-                                FileOutputStream(outFile).use { fos -> copyExact(tar, fos, sz) }
-                                return true to outFile.absolutePath
-                            }
-                            skipBytes(tar, sz)
-                            val rem = sz % 512L
-                            if (rem != 0L) skipBytes(tar, 512L - rem)
+                            val n = tarStr(hdr, 0, 100); val sz = tarOct(hdr, 124, 12)
+                            if (n == entryName) { FileOutputStream(outFile).use { copyExact(tar, it, sz) }; return true to outFile.absolutePath }
+                            skipBytes(tar, sz); val rem = sz % 512L; if (rem != 0L) skipBytes(tar, 512L - rem)
                         }
                     }
                 }
             }
-            false to "Entry not found or format requires 7z/unrar."
+            false to "Entry not found."
         }.getOrElse { false to "Error: ${it.message}" }
     }
 
     private data class FixOut(val fixed: String, val issues: List<ScriptIssue>, val diffs: List<DiffLine>, val verdict: CheckVerdict)
 
     private fun analyzeAndFixScript(name: String, raw: String): FixOut {
-        val issues = mutableListOf<ScriptIssue>()
-        val diffs = mutableListOf<DiffLine>()
+        val issues = mutableListOf<ScriptIssue>(); val diffs = mutableListOf<DiffLine>()
         val isBat = name.lowercase().endsWith(".bat") || name.lowercase().endsWith(".cmd")
-        var critical = false
-        var fixedAny = false
-        val out = mutableListOf(
-            "#!/data/user/0/ai.antigem/files/usr/bin/sh",
-            "# Auto-fixed by Flasher — review before running",
-            "cd \"$(dirname \"$0\")\" || exit 1",
-            "fastboot=\"$(command -v termux-fastboot || command -v fastboot || echo fastboot)\""
-        )
-        if (raw.contains("\r\n")) {
-            fixedAny = true
-            issues += ScriptIssue(RiskLevel.LOW, "CRLF Windows line endings", "Converted \\r\\n to POSIX \\n.")
-        }
-        if (isBat) {
-            fixedAny = true
-            issues += ScriptIssue(RiskLevel.MEDIUM, "Windows .bat script", "Translated fastboot paths for Android shell.")
-        }
+        var critical = false; var fixedAny = false
+        val out = mutableListOf("#!/bin/sh", "# Auto-fixed by Flasher", "fastboot=\"$(command -v termux-fastboot || command -v fastboot || echo fastboot)\"")
+        if (raw.contains("\r\n")) { fixedAny = true; issues += ScriptIssue(RiskLevel.LOW, "CRLF line endings", "Converted to POSIX LF.") }
+        if (isBat) { fixedAny = true; issues += ScriptIssue(RiskLevel.MEDIUM, "Windows .bat", "Translated fastboot paths for Android.") }
         raw.replace("\r\n", "\n").replace("\r", "\n").split("\n").forEachIndexed { idx, line ->
-            val ln = idx + 1
-            val low = line.trim().lowercase()
+            val ln = idx + 1; val low = line.trim().lowercase()
             when {
                 low.contains("oem lock") || low.contains("flashing lock") -> {
-                    critical = true
-                    issues += ScriptIssue(RiskLevel.CRITICAL, "Bootloader LOCK detected", "Blocked to prevent bricking custom/port ROM.", ln)
-                    diffs += DiffLine(DiffType.REMOVED, ln, line)
-                    diffs += DiffLine(DiffType.ADDED, ln, "# [BLOCKED] $line")
-                    out += "# [BLOCKED] $line"
+                    critical = true; issues += ScriptIssue(RiskLevel.CRITICAL, "Bootloader LOCK detected", "Blocked to prevent bricking custom/port ROM.", ln)
+                    diffs += DiffLine(DiffType.REMOVED, ln, line); diffs += DiffLine(DiffType.ADDED, ln, "# [BLOCKED] $line"); out += "# [BLOCKED] $line"
                 }
                 low.contains("erase persist") || low.contains("erase efs") || low.contains("erase modemst") -> {
-                    critical = true
-                    issues += ScriptIssue(RiskLevel.CRITICAL, "IMEI/EFS/persist ERASE detected", "Blocked to prevent permanent IMEI loss.", ln)
-                    diffs += DiffLine(DiffType.REMOVED, ln, line)
-                    diffs += DiffLine(DiffType.ADDED, ln, "# [CRITICAL BLOCK] $line")
-                    out += "# [CRITICAL BLOCK] $line"
+                    critical = true; issues += ScriptIssue(RiskLevel.CRITICAL, "EFS/IMEI erase detected", "Blocked to prevent IMEI loss.", ln)
+                    diffs += DiffLine(DiffType.REMOVED, ln, line); diffs += DiffLine(DiffType.ADDED, ln, "# [BLOCKED] $line"); out += "# [BLOCKED] $line"
                 }
-                isBat && (low.startsWith("@echo") || low == "pause" || low.startsWith("color ")) -> {
-                    fixedAny = true; diffs += DiffLine(DiffType.REMOVED, ln, line)
-                }
+                isBat && (low.startsWith("@echo") || low == "pause" || low.startsWith("color ")) -> { fixedAny = true; diffs += DiffLine(DiffType.REMOVED, ln, line) }
                 else -> {
-                    var u = line.replace("fastboot.exe", "\$fastboot")
-                        .replace("./bin/linux/fastboot", "\$fastboot")
-                        .replace("./fastboot", "\$fastboot")
-                        .replace("%~dp0", "./")
+                    var u = line.replace("fastboot.exe", "\$fastboot").replace("./bin/linux/fastboot", "\$fastboot").replace("./fastboot", "\$fastboot").replace("%~dp0", "./")
                     if (isBat && u.contains("\\")) u = u.replace("\\", "/")
-                    if (u != line) {
-                        fixedAny = true
-                        diffs += DiffLine(DiffType.REMOVED, ln, line)
-                        diffs += DiffLine(DiffType.ADDED, ln, u)
-                    } else if (diffs.size < 30 && low.isNotBlank()) {
-                        diffs += DiffLine(DiffType.CONTEXT, ln, line)
-                    }
+                    if (u != line) { fixedAny = true; diffs += DiffLine(DiffType.REMOVED, ln, line); diffs += DiffLine(DiffType.ADDED, ln, u) }
+                    else if (diffs.size < 25 && low.isNotBlank()) diffs += DiffLine(DiffType.CONTEXT, ln, line)
                     out += u
                 }
             }
@@ -876,29 +792,26 @@ object FlasherEngine {
     }
 
     suspend fun searchRoms(query: String, onlyType: String): List<FinderItem> = withContext(Dispatchers.IO) {
-        val q = query.trim()
-        if (q.isEmpty()) return@withContext emptyList()
-        val enc = URLEncoder.encode(q, "UTF-8")
-        val list = mutableListOf<FinderItem>()
+        val q = query.trim(); if (q.isEmpty()) return@withContext emptyList()
+        val enc = URLEncoder.encode(q, "UTF-8"); val list = mutableListOf<FinderItem>()
         if (onlyType != "STOCK" && q.none { it == ' ' }) {
             runCatching {
                 val arr = JSONArray(httpGet("https://download.lineageos.org/api/v2/devices/${q.lowercase()}/builds"))
                 if (arr.length() > 0) {
                     val b = arr.getJSONObject(0)
-                    val url = b.optJSONArray("files")?.optJSONObject(0)?.optString("url")
-                        ?.takeIf { it.isNotBlank() } ?: "https://download.lineageos.org/devices/${q.lowercase()}/builds"
+                    val url = b.optJSONArray("files")?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() } ?: "https://download.lineageos.org/devices/${q.lowercase()}/builds"
                     list += FinderItem("los-$q", "LineageOS ${b.optString("version")} ($q)", "LineageOS API", "AOSP", b.optString("version"), url, "Verified official build.", true)
                 }
             }
         }
         if (onlyType != "AOSP") {
-            list += FinderItem("xm-$q", "Xiaomi / Redmi / POCO ($q)", "xmfirmwareupdater.com", "Stock", "HyperOS / MIUI", "https://xmfirmwareupdater.com/hyperos/${q.lowercase().replace(" ", "")}/", "Verify exact codename, region & ARB before flashing.", true)
-            list += FinderItem("px-$q", "Google Pixel Factory Images", "developers.google.com", "Stock", "Official", "https://developers.google.com/android/images", "Official fastboot & OTA images.", true)
+            list += FinderItem("xm-$q", "Xiaomi / Redmi / POCO ($q)", "xmfirmwareupdater.com", "Stock", "HyperOS / MIUI", "https://xmfirmwareupdater.com/hyperos/${q.lowercase().replace(" ", "")}/", "Verify exact codename & region.", true)
+            list += FinderItem("px-$q", "Google Pixel Factory Images", "developers.google.com", "Stock", "Official", "https://developers.google.com/android/images", "Official fastboot & OTA.", true)
         }
         if (onlyType != "STOCK") {
             list += FinderItem("pos", "PixelOS Official", "pixelos.net", "AOSP", "A14/A15", "https://pixelos.net/download", "Clean AOSP ROM builds.", true)
-            list += FinderItem("evox", "Evolution X Official", "evolution-x.org", "AOSP", "A14/A15", "https://evolution-x.org/devices", "Check sideload instructions.", true)
-            list += FinderItem("crd", "crDroid Official", "crdroid.net", "AOSP", "A14/A15", "https://crdroid.net/downloads", "Official builds & GApps links.", true)
+            list += FinderItem("evox", "Evolution X Official", "evolution-x.org", "AOSP", "A14/A15", "https://evolution-x.org/devices", "Check flash instructions.", true)
+            list += FinderItem("crd", "crDroid Official", "crdroid.net", "AOSP", "A14/A15", "https://crdroid.net/downloads", "Official builds & GApps.", true)
         }
         runCatching {
             val items = JSONObject(httpGet("https://api.github.com/search/repositories?q=$enc+rom&sort=stars&per_page=3")).optJSONArray("items") ?: JSONArray()
@@ -910,18 +823,25 @@ object FlasherEngine {
         list
     }
 
-    private fun httpGet(u: String): String {
-        val c = (URL(u).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000; readTimeout = 8000
-            setRequestProperty("User-Agent", "Flasher-AntiGem/2.0.9")
+    private fun splitShellArgs(s: String): List<String> {
+        val out = mutableListOf<String>(); val cur = StringBuilder(); var quote: Char? = null
+        for (c in s) {
+            if (quote != null) { if (c == quote) quote = null else cur.append(c) }
+            else if (c == '\'' || c == '"') quote = c
+            else if (c.isWhitespace()) { if (cur.isNotEmpty()) { out += cur.toString(); cur.clear() } }
+            else cur.append(c)
         }
-        return try { (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
-        finally { c.disconnect() }
+        if (cur.isNotEmpty()) out += cur.toString()
+        return out
+    }
+
+    private fun httpGet(u: String): String {
+        val c = (URL(u).openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 8000; setRequestProperty("User-Agent", "Flasher/2.1") }
+        return try { (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } finally { c.disconnect() }
     }
 
     private fun queryMeta(ctx: Context, uri: Uri): Pair<String, Long> {
-        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-        var size = 0L
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"; var size = 0L
         ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { name = c.getString(it) ?: name }
@@ -933,25 +853,11 @@ object FlasherEngine {
 
     private fun readFully(s: InputStream, b: ByteArray): Int {
         var off = 0
-        while (off < b.size) {
-            val r = s.read(b, off, b.size - off)
-            if (r < 0) break
-            off += r
-        }
+        while (off < b.size) { val r = s.read(b, off, b.size - off); if (r < 0) break; off += r }
         return off
     }
-    private fun tarStr(b: ByteArray, st: Int, len: Int): String {
-        var end = st
-        while (end < st + len && b[end] != 0.toByte()) end++
-        return String(b, st, end - st, StandardCharsets.US_ASCII).trim()
-    }
+    private fun tarStr(b: ByteArray, st: Int, len: Int): String { var end = st; while (end < st + len && b[end] != 0.toByte()) end++; return String(b, st, end - st, StandardCharsets.US_ASCII).trim() }
     private fun tarOct(b: ByteArray, st: Int, len: Int) = tarStr(b, st, len).toLongOrNull(8) ?: 0L
-    private fun skipBytes(s: InputStream, n: Long) {
-        var rem = n; val buf = ByteArray(8192)
-        while (rem > 0) { val r = s.read(buf, 0, minOf(rem, 8192L).toInt()); if (r <= 0) break; rem -= r }
-    }
-    private fun copyExact(s: InputStream, o: FileOutputStream, n: Long) {
-        var rem = n; val buf = ByteArray(64 * 1024)
-        while (rem > 0) { val r = s.read(buf, 0, minOf(rem, buf.size.toLong()).toInt()); if (r <= 0) break; o.write(buf, 0, r); rem -= r }
-    }
+    private fun skipBytes(s: InputStream, n: Long) { var rem = n; val buf = ByteArray(8192); while (rem > 0) { val r = s.read(buf, 0, minOf(rem, 8192L).toInt()); if (r <= 0) break; rem -= r } }
+    private fun copyExact(s: InputStream, o: FileOutputStream, n: Long) { var rem = n; val buf = ByteArray(64 * 1024); while (rem > 0) { val r = s.read(buf, 0, minOf(rem, buf.size.toLong()).toInt()); if (r <= 0) break; o.write(buf, 0, r); rem -= r } }
 }

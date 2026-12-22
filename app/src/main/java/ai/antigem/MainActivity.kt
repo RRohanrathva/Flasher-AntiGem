@@ -619,6 +619,10 @@ class MainActivity : ComponentActivity() {
                                             previousViewMode = currentViewMode
                                             currentViewMode = AppViewMode.FILES
                                         },
+                                        onNavigateToFlasher = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.FLASHER
+                                        },
                                         onBottomAreaTopChanged = { chatBottomAreaTop.value = it }
                                     )
                                 }

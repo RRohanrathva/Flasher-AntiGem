@@ -5,12 +5,14 @@ enum class FlashMode(val label: String) {
     HYBRID_PORT("Hybrid / Port"),
     STOCK_ROM("Stock ROM"),
     SINGLE_IMAGE("Image (.img)"),
+    DEBLOAT("Debloat"),
+    UNLOCK_BL("Unlock BL"),
+    GITHUB_ADD("GitHub Add"),
+    FINDER("ROM Finder"),
+    EXTRACTOR("Extractor"),
     GAPPS("GApps"),
     MODULE("Module"),
     ROOT_UNROOT("Root / Unroot"),
-    UNLOCK_BL("Unlock BL"),
-    FINDER("ROM Finder"),
-    EXTRACTOR("Extractor"),
     TOOLS("Tools")
 }
 
@@ -102,5 +104,34 @@ data class UsbDeviceSnapshot(
     val slot: String = "",
     val unlocked: Boolean? = null,
     val batteryPercent: Int? = null,
-    val adbMode: String = "" // "", "device", "recovery", "sideload"
+    val adbMode: String = "", // "", "device", "recovery", "sideload"
+    val nativeUsbReady: Boolean = false
+)
+
+data class BloatPackage(
+    val packageName: String,
+    val label: String,
+    val brand: String,
+    val category: String,
+    val safeToRemove: Boolean = true,
+    val removed: Boolean = false
+)
+
+data class GitHubRepoPreview(
+    val repoUrl: String,
+    val fullName: String,
+    val description: String,
+    val hasSkillMd: Boolean,
+    val skillContent: String,
+    val installCommand: String,
+    val scriptPreview: String,
+    val warnings: List<String>
+)
+
+data class AiPlannedAction(
+    val instruction: String,
+    val summary: String,
+    val commands: List<String>,
+    val risk: RiskLevel,
+    val noReboot: Boolean = false
 )

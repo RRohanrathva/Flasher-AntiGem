@@ -1379,9 +1379,8 @@ private fun MainSettingsMenu(
                     when {
                         ai.antigem.data.preferences.AuthPreferences.currentRemoteMode -> L.common.server
                         ai.antigem.data.local.chroot.ChrootManager.isActiveNow() -> L.common.ubuntuChroot
-                        else -> "AntiGem"
-                    } + if (serverColor == QuotaGreen) "" else " · $serverValue", serverColor),
-                pcRow
+                        else -> "Flasher"
+                    } + if (serverColor == QuotaGreen) "" else " · $serverValue", serverColor)
             ),
             listOfNotNull(
                 row(SettingsSection.AGENTS, Icons.Outlined.SmartToy, MaterialTheme.colorScheme.primary, when {
@@ -1415,14 +1414,12 @@ private fun MainSettingsMenu(
                 if (dsh != null && dshOn) agentRow(SettingsSection.DSH, AgentKind.DSH, dshState?.label,
                     if (dshState == ai.antigem.data.agent.dsh.DshState.READY) QuotaGreen else c.warning) else null,
                 if (localOn) row(SettingsSection.LOCAL, Icons.Outlined.Memory, ai.antigem.ui.components.LocalAccent) else null,
-                row(SettingsSection.TEAMS, Icons.Outlined.Groups, c.accentIndigo),
                 row(SettingsSection.JARVIS, Icons.Outlined.RecordVoiceOver, c.accentTeal, if (jarvisOn) L.common.on else L.common.off,
                     if (jarvisOn) QuotaGreen else null)
             ),
             listOf(
                 row(SettingsSection.WEBVIEW_EXTENSIONS, Icons.Outlined.Extension, c.accentAlt),
-                row(SettingsSection.SLASH_COMMANDS, Icons.Outlined.Bolt, c.warning),
-                checkpointsRow
+                row(SettingsSection.SLASH_COMMANDS, Icons.Outlined.Bolt, c.warning)
             ),
             listOfNotNull(
                 row(SettingsSection.TERMINAL, Icons.Outlined.Terminal, c.accentIndigo,
@@ -1430,9 +1427,6 @@ private fun MainSettingsMenu(
                 githubRow,
                 deviceTools.adb,
                 deviceTools.automation,
-                row(SettingsSection.NETWORK_INTERCEPTOR, Icons.Outlined.NetworkCheck, c.accentTeal),
-                reaRow,
-                androidDevRow,
                 // Termux:API and X11, used by the Termux packages in the terminal; with the Ubuntu chroot only X11
                 // works (Termux Support is Termux-only there), so its row takes the place of the menu
                 if (chrootRunsPhone()) rememberX11Row(onNavigate)
@@ -3802,13 +3796,14 @@ private fun ChatHeaderIconsCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             Spacer(modifier = Modifier.height(10.dp))
 
-            val allAvailable = listOf("newchat", "ide", "terminal", "browser", "notes", "files", "run", "more")
+            val allAvailable = listOf("flasher", "newchat", "terminal", "browser", "files", "run", "more")
             val currentItems = items.filter { it in allAvailable }
             val displayedList = currentItems + allAvailable.filterNot { currentItems.contains(it) }
 
             displayedList.forEach { itemId ->
                 val isEnabled = currentItems.contains(itemId)
                 val itemLabel = when (itemId) {
+                    "flasher" -> "Flasher"
                     "newchat" -> L.settings.dialog.newChat
                     "ide" -> L.settings.dialog.ideCodeEditor
                     "terminal" -> L.common.terminal
@@ -3820,6 +3815,7 @@ private fun ChatHeaderIconsCard(
                     else -> itemId
                 }
                 val itemIcon = when (itemId) {
+                    "flasher" -> Icons.Outlined.Bolt
                     "newchat" -> Icons.Outlined.AddComment
                     "ide" -> Icons.Outlined.Code
                     "terminal" -> Icons.Outlined.Terminal

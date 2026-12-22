@@ -385,6 +385,7 @@ fun ChatScreen(
     // null where that screen doesn't exist (the floating chat window): its header icon is then hidden
     onNavigateToNotes: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null,
+    onNavigateToFlasher: (() -> Unit)? = null,
     // Y (root px) where the bottom input area starts, including the jump-to-top/bottom button that floats just above
     // it; the floating app switcher keeps above it while the keyboard is open. null while the text box is expanded over
     // the screen: the switcher then stays where the user put it, like on screens without an input box
@@ -2558,6 +2559,7 @@ fun ChatScreen(
                                     "newchat", "ide", "terminal", "browser", "more" -> true
                                     "notes" -> onNavigateToNotes != null
                                     "files" -> onNavigateToFiles != null
+                                    "flasher" -> onNavigateToFlasher != null
                                     // the Run panel lives in the main window, not in the floating chat
                                     "run" -> !isInFloatingWindow
                                     else -> false
@@ -2590,6 +2592,7 @@ fun ChatScreen(
                                                 "browser" -> onNavigateToBrowser()
                                                 "notes" -> onNavigateToNotes?.invoke()
                                                 "files" -> onNavigateToFiles?.invoke()
+                                                "flasher" -> onNavigateToFlasher?.invoke()
                                                 "run" -> ai.antigem.data.run.RunPanel.show()
                                                 "terminal" -> {
                                                     // like the floating switcher: needs SSH, server mode or the local Linux tools
@@ -2625,6 +2628,7 @@ fun ChatScreen(
                                             "browser" -> Icons.Outlined.Language
                                             "notes" -> Icons.Outlined.EditNote
                                             "files" -> Icons.Outlined.FolderOpen
+                                            "flasher" -> Icons.Outlined.Bolt
                                             else -> Icons.Outlined.AddComment
                                         },
                                         contentDescription = when (id) {
@@ -2633,11 +2637,16 @@ fun ChatScreen(
                                             "browser" -> L.chat.screen.openBrowser
                                             "notes" -> L.chat.screen.openNotes
                                             "files" -> L.chat.screen.openFiles
+                                            "flasher" -> "Open Flasher"
                                             "run" -> if (anyRunGoing) L.chat.screen.runACommandIsRunning else L.chat.screen.openRunPanel
                                             "more" -> L.chat.screen.chatMenu
                                             else -> L.chat.screen.newChat
                                         },
-                                        tint = if (id == "run" && anyRunGoing) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                                        tint = when {
+                                            id == "flasher" -> Color(0xFFD98A4E)
+                                            id == "run" && anyRunGoing -> ClaudeTerracotta
+                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                        },
                                         modifier = Modifier.size(19.dp)
                                     )
                                     // same actions as a long press on the chat in the sidebar, as a dropdown under the button
