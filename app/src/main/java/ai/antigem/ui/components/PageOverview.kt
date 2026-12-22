@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesomeMosaic
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
@@ -281,6 +282,7 @@ private fun overviewPage(id: String): OverviewPage? = when (id.lowercase()) {
     "private" -> OverviewPage("private", AppViewMode.PRIVATE_SPACE, L.privateSpace.title, Icons.Outlined.Shield)
     "network" -> OverviewPage("network", AppViewMode.NETWORK, L.netcap.ui.title, Icons.Outlined.SwapVert)
     "teams" -> OverviewPage("teams", AppViewMode.TEAMS, L.common.teams, Icons.Outlined.Groups)
+    "flasher" -> OverviewPage("flasher", AppViewMode.FLASHER, "Flasher", Icons.Outlined.Bolt)
     else -> null
 }
 
@@ -1048,6 +1050,15 @@ private fun pageStatus(
                 }
             )
             else -> PageStatus(L.components.pageOverview.nothingRunning)
+        }
+    }
+    "flasher" -> {
+        val fs by ai.antigem.flasher.FlasherEngine.state.collectAsState()
+        when {
+            fs.isRunning -> PageStatus(fs.runningTitle.ifBlank { "Flashing" }, live = true)
+            fs.lastResult?.succeeded == true -> PageStatus("Last: OK")
+            fs.lastResult?.succeeded == false -> PageStatus("Last: Failed")
+            else -> PageStatus(if (fs.device.connected) fs.device.mode else "ROM Flasher")
         }
     }
     "private" -> {

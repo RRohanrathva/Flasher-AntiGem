@@ -84,6 +84,14 @@ object GitHubManager {
         data class Failed(val message: String) : Login
     }
 
+    data class CommandStatus(
+        val command: String,
+        val exitCode: Int,
+        val output: String,
+        val durationMs: Long,
+        val succeeded: Boolean = exitCode == 0
+    )
+
     data class State(
         val ghInstalled: Boolean? = null,
         val ghVersion: String? = null,
@@ -112,7 +120,10 @@ object GitHubManager {
         val reposError: String? = null,
         val busy: String? = null,
         val message: String? = null,
-        val isError: Boolean = false
+        val isError: Boolean = false,
+        val runningCommand: String? = null,
+        val liveCommandLog: List<String> = emptyList(),
+        val lastCommand: CommandStatus? = null
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -135,9 +146,42 @@ object GitHubManager {
     val remote: Boolean get() = AuthPreferences.currentRemoteMode
 
     fun clearMessage() = _state.update { it.copy(message = null, isError = false) }
+    fun clearLastCommand() = _state.update { it.copy(lastCommand = null, liveCommandLog = emptyList()) }
 
     private fun report(message: String, isError: Boolean = false) =
         _state.update { it.copy(message = message, isError = isError) }
+
+    private fun recordCommand(command: String, result: LocalCommandResult) {
+        val status = CommandStatus(
+            command = command,
+            exitCode = result.exitCode,
+            output = result.output.takeLast(6000),
+            durationMs = result.durationMs,
+            succeeded = result.exitCode == 0
+        )
+        _state.update { it.copy(lastCommand = status) }
+    }
+
+    /** Runs a user-entered GitHub CLI / git command and tracks exact live output, exit code, and pass/fail status. */
+    fun runCustomCommand(rawCommand: String) {
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty() || _state.value.runningCommand != null) return
+        scope.launch {
+            _state.update { it.copy(runningCommand = cmd, liveCommandLog = listOf("$ $cmd"), message = null) }
+            val result = shell(cmd, timeoutSeconds = 180) { line ->
+                if (line.isNotBlank()) {
+                    _state.update { s -> s.copy(liveCommandLog = (s.liveCommandLog + line).takeLast(300)) }
+                }
+            }
+            recordCommand(cmd, result)
+            val ok = result.exitCode == 0
+            _state.update { it.copy(runningCommand = null) }
+            report(
+                if (ok) "✅ Command succeeded (exit 0)" else "❌ Command failed (exit ${result.exitCode})",
+                isError = !ok
+            )
+        }
+    }
 
     // ---------------- shell ----------------
 
@@ -392,12 +436,18 @@ object GitHubManager {
             val command = "apt-get update && pkg install -y gh"
             appendInstallLog("$ $command")
             val result = shell(command, 900) { line -> if (line.isNotBlank()) appendInstallLog(line) }
+            recordCommand(command, result)
             refreshNow()
             val ok = _state.value.ghInstalled == true
             _state.update {
                 it.copy(installing = false, installError = if (ok) null else L.github.manager.installFailedExitExitcodeCheckThe(result.exitCode))
             }
-            if (ok) appendInstallLog("✓ ${_state.value.ghVersion ?: "gh installed"}")
+            if (ok) {
+                appendInstallLog("✓ ${_state.value.ghVersion ?: "gh installed"}")
+                report("✅ GitHub CLI installed (exit 0)")
+            } else {
+                report("❌ GitHub CLI install failed (exit ${result.exitCode})", true)
+            }
         }
     }
 
@@ -499,9 +549,10 @@ object GitHubManager {
     fun setupGit() = scope.launch {
         _state.update { it.copy(busy = L.github.manager.settingUpGit) }
         val r = shell("gh auth setup-git -h $HOST", 30)
+        recordCommand("gh auth setup-git -h $HOST", r)
         _state.update { it.copy(busy = null) }
         refreshNow()
-        if (r.exitCode == 0) report(L.github.manager.gitNowUsesYourGithubLogin) else report(r.output.take(300).ifBlank { "gh auth setup-git failed" }, true)
+        if (r.exitCode == 0) report("✅ " + L.github.manager.gitNowUsesYourGithubLogin) else report("❌ " + r.output.take(300).ifBlank { "gh auth setup-git failed (exit ${r.exitCode})" }, true)
     }
 
     fun setGitIdentity(name: String, email: String) = scope.launch {
@@ -526,6 +577,7 @@ object GitHubManager {
             _state.update { it.copy(reposLoading = true, reposError = null) }
             val jq = ".[] | {full_name, name, owner: .owner.login, description, private, fork, archived, html_url, clone_url, pushed_at, stargazers_count, language}"
             val r = shell("gh api --paginate ${q("user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member")} --jq ${q(jq)}", 120)
+            recordCommand("gh api user/repos (loadRepos)", r)
             if (r.exitCode != 0) {
                 _state.update { it.copy(reposLoading = false, reposError = r.output.lineSequence().lastOrNull { l -> l.isNotBlank() } ?: L.github.manager.couldntLoadRepositoriesExitExitcode(r.exitCode)) }
                 return@launch

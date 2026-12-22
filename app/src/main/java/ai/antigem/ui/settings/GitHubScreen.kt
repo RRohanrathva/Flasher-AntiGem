@@ -92,6 +92,7 @@ fun GitHubScreen(cardBg: Color, cardBorder: BorderStroke, onOpenProject: (Projec
                 ReposCard(state, cardBg, cardBorder, onClone = { cloneUrl = it })
             }
         }
+        GitHubCommandRunnerCard(state, cardBg, cardBorder)
     }
 
     cloneUrl?.let { url ->
@@ -440,6 +441,63 @@ private fun RepoRow(repo: GitHubManager.Repo, ownLogin: String?, onClone: () -> 
                 onClick = { menu = false; openUrl(context, repo.htmlUrl) })
             DropdownMenuItem(text = { Text(L.settings.gitHub.copyCloneUrl) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                 onClick = { menu = false; SafeClipboard.copy(context, "Clone URL", repo.cloneUrl) })
+        }
+    }
+}
+
+@Composable
+private fun GitHubCommandRunnerCard(state: GitHubManager.State, cardBg: Color, cardBorder: BorderStroke) {
+    var command by remember { mutableStateOf("gh auth status") }
+    val running = state.runningCommand != null
+    val last = state.lastCommand
+    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = cardBg), border = cardBorder) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("Command Status & Runner", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                when {
+                    running -> Pill("RUNNING", Amber)
+                    last != null && last.succeeded -> Pill("SUCCESS · exit 0", QuotaGreen)
+                    last != null -> Pill("FAILED · exit ${last.exitCode}", MaterialTheme.colorScheme.error)
+                }
+            }
+            OutlinedTextField(
+                value = command,
+                onValueChange = { command = it },
+                label = { Text("GitHub / git command") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !running && command.isNotBlank(),
+                    onClick = { GitHubManager.runCustomCommand(command) }
+                ) {
+                    Text(if (running) "Running..." else "Run & Check Status")
+                }
+                if (last != null || state.liveCommandLog.isNotEmpty()) {
+                    OutlinedButton(enabled = !running, onClick = GitHubManager::clearLastCommand) {
+                        Text("Clear")
+                    }
+                }
+            }
+            if (running && state.liveCommandLog.isNotEmpty()) {
+                LogBox(state.liveCommandLog)
+            } else if (last != null) {
+                val secs = String.format("%.1fs", last.durationMs / 1000.0)
+                val statusText = if (last.succeeded) "✅ SUCCESS (exit 0, $secs)" else "❌ FAILED (exit ${last.exitCode}, $secs)"
+                Text(
+                    text = statusText,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (last.succeeded) QuotaGreen else MaterialTheme.colorScheme.error
+                )
+                Mono("$ ${last.command}")
+                if (last.output.isNotBlank()) {
+                    LogBox(last.output.lines().takeLast(120))
+                } else {
+                    Hint("(Command produced no output)")
+                }
+            }
         }
     }
 }

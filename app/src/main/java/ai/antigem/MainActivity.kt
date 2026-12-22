@@ -45,7 +45,9 @@ enum class AppViewMode {
     /** The Network Interceptor: capture apps' traffic, inspect, edit and resend (kept once opened, like Run) */
     NETWORK,
     /** Teams: AI members and their chats (docs/teams), kept once opened */
-    TEAMS
+    TEAMS,
+    /** Flasher Studio: AOSP auto-sideload, Hybrid/Port auto-fixer, Bootloader Unlock & ROM Finder */
+    FLASHER
 } 
 
 class MainActivity : ComponentActivity() {
@@ -227,6 +229,7 @@ class MainActivity : ComponentActivity() {
                     "FILES" -> AppViewMode.FILES
                     "RUN" -> AppViewMode.RUN
                     "TEAMS" -> AppViewMode.TEAMS
+                    "FLASHER" -> AppViewMode.FLASHER
                     "NETWORK" -> if (ai.antigem.data.netcap.NetcapFeature.isActive(this@MainActivity)) AppViewMode.NETWORK else AppViewMode.CHAT
                     else -> AppViewMode.CHAT
                 }
@@ -285,6 +288,11 @@ class MainActivity : ComponentActivity() {
                         "TEAMS" -> {
                             previousViewMode = currentViewMode
                             currentViewMode = AppViewMode.TEAMS
+                        }
+
+                        "FLASHER" -> {
+                            previousViewMode = currentViewMode
+                            currentViewMode = AppViewMode.FLASHER
                         }
 
                         "NETWORK" -> if (ai.antigem.data.netcap.NetcapFeature.isActive(this@MainActivity)) {
@@ -945,6 +953,52 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
+                                // Persistent Flasher Studio screen (AOSP auto-sideload, Hybrid auto-fix, Bootloader Unlock & ROM Finder)
+                                var hasEverOpenedFlasher by remember { mutableStateOf(false) }
+                                if (currentViewMode == AppViewMode.FLASHER) hasEverOpenedFlasher = true
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val isVisible = currentViewMode == AppViewMode.FLASHER
+                                            alpha = if (isVisible) 1f else 0f
+                                            translationX = if (isVisible) 0f else 20000f
+                                        }
+                                        .pageSnapshotSource(AppViewMode.FLASHER, pageOverviewInUse)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.FLASHER && !showPageOverview)
+                                ) {
+                                    if (hasEverOpenedFlasher) {
+                                        ai.antigem.flasher.FlasherScreen(
+                                            isVisible = currentViewMode == AppViewMode.FLASHER,
+                                            onClose = {
+                                                currentViewMode =
+                                                    if (previousViewMode == AppViewMode.FLASHER) AppViewMode.CHAT else previousViewMode
+                                            },
+                                            onOpenTerminal = {
+                                                previousViewMode = currentViewMode
+                                                currentViewMode = AppViewMode.TERMINAL
+                                            },
+                                            onOpenBrowser = { url ->
+                                                runCatching {
+                                                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                                }
+                                            },
+                                            onOpenGitHubSettings = {
+                                                previousViewMode = currentViewMode
+                                                currentViewMode = AppViewMode.CHAT
+                                                ai.antigem.data.clipboard.SafeClipboard.copy(this@MainActivity, "Tip", "Open Settings → GitHub to sign in with gh CLI")
+                                                android.widget.Toast.makeText(this@MainActivity, "Open Settings → GitHub to sign in with gh CLI", android.widget.Toast.LENGTH_SHORT).show()
+                                            },
+                                            onSendToChat = { prompt ->
+                                                ai.antigem.data.clipboard.SafeClipboard.copy(this@MainActivity, "Flasher AI Prompt", prompt)
+                                                previousViewMode = currentViewMode
+                                                currentViewMode = AppViewMode.CHAT
+                                                android.widget.Toast.makeText(this@MainActivity, "Context copied — paste into Chat!", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // Private Space (passwords, keys, private notes): composed only while it is the page shown, so nothing of
                                 // it exists off screen, and never pictured for the page overview (PageSnapshots skips it)
                                 if (currentViewMode == AppViewMode.PRIVATE_SPACE) {
@@ -1031,6 +1085,7 @@ class MainActivity : ComponentActivity() {
                                         "private" -> AppViewMode.PRIVATE_SPACE
                                         "network" -> AppViewMode.NETWORK
                                         "teams" -> AppViewMode.TEAMS
+                                        "flasher" -> AppViewMode.FLASHER
                                         else -> null
                                     }
                                     when {
@@ -1119,6 +1174,10 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToTeams = {
                                         previousViewMode = currentViewMode
                                         currentViewMode = AppViewMode.TEAMS
+                                    },
+                                    onNavigateToFlasher = {
+                                        previousViewMode = currentViewMode
+                                        currentViewMode = AppViewMode.FLASHER
                                     },
                                     onNavigateBack = switcherNavigateBack,
                                     onPositionSaved = { x, y ->
