@@ -404,7 +404,7 @@ object FlasherEngine {
                     FlasherForegroundService.update(context, "AOSP Auto Flasher", "Flashing recovery...", 30)
                     val fbCmd = "fastboot flash recovery '${st.recoveryLocalPath}'"
                     log("$ $fbCmd")
-                    val r = LocalEnvironmentManager.executeCommand(fbCmd, context, 180) { if (it.isNotBlank()) log(it) }
+                    val r = LocalEnvironmentManager.executeCommand(fbCmd, context, timeoutSeconds = 180) { if (it.isNotBlank()) log(it) }
                     if (r.exitCode != 0) {
                         throw IllegalStateException("Recovery flash failed (exit ${r.exitCode}). Ensure phone is in Fastboot mode and unlocked.")
                     }
@@ -420,7 +420,7 @@ object FlasherEngine {
                         )
                     }
                     FlasherForegroundService.update(context, "AOSP Auto Flasher", "Rebooting to recovery...", 45)
-                    val rb = LocalEnvironmentManager.executeCommand("fastboot reboot recovery", context, 30) { if (it.isNotBlank()) log(it) }
+                    val rb = LocalEnvironmentManager.executeCommand("fastboot reboot recovery", context, timeoutSeconds = 30) { if (it.isNotBlank()) log(it) }
                     if (rb.exitCode != 0) {
                         log("⚠ fastboot reboot recovery returned exit ${rb.exitCode} — you can boot Recovery manually (Power + Vol Up).")
                     }
@@ -442,7 +442,7 @@ object FlasherEngine {
                 var attempts = 0
                 while (isActive && !cancelFlag.get() && attempts < 200) { // up to ~5 minutes
                     attempts++
-                    val devRes = LocalEnvironmentManager.executeCommand("adb devices", context, 10)
+                    val devRes = LocalEnvironmentManager.executeCommand("adb devices", context, timeoutSeconds = 10)
                     val lines = devRes.output.lines().drop(1).filter { it.isNotBlank() }
                     val mode = when {
                         lines.any { it.endsWith("\tsideload") || it.contains(" sideload") } -> "sideload"
@@ -474,7 +474,7 @@ object FlasherEngine {
                 FlasherForegroundService.update(context, "AOSP Auto Flasher", "Sideloading ${st.romReport.fileName}...", 75)
                 val slCmd = "adb sideload '$romPath'"
                 log("$ $slCmd")
-                val slRes = LocalEnvironmentManager.executeCommand(slCmd, context, 1800) { line ->
+                val slRes = LocalEnvironmentManager.executeCommand(slCmd, context, timeoutSeconds = 1800) { line ->
                     if (line.isNotBlank()) {
                         log(line)
                         val pctMatch = Regex("""(\d+)%""").find(line)?.groupValues?.get(1)?.toIntOrNull()
@@ -565,7 +565,7 @@ object FlasherEngine {
                     }
                 }
             }
-            val adbOut = LocalEnvironmentManager.executeCommand("adb devices", context, 8).output
+            val adbOut = LocalEnvironmentManager.executeCommand("adb devices", context, timeoutSeconds = 8).output
             val adbMode = when {
                 adbOut.contains("sideload") -> "sideload"
                 adbOut.contains("recovery") -> "recovery"
