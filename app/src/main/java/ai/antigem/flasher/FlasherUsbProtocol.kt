@@ -29,7 +29,7 @@ import java.security.spec.X509EncodedKeySpec
  */
 object FlasherUsbProtocol {
 
-    private const val SPARSE_MAGIC = 0xED26FF3Au.toInt()
+    private val SPARSE_MAGIC = 0xED26FF3Au.toInt()
     private const val SPARSE_HEADER_SIZE = 28
     private const val CHUNK_HEADER_SIZE = 12
     private const val CHUNK_TYPE_RAW = 0xCAC1
